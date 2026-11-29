@@ -212,6 +212,8 @@ describe("PrSidebarViewProvider", () => {
     reviewedProvider.resolveWebviewView(reviewedView as unknown as vscode.WebviewView);
     expect(reviewedView.webview.html).toContain("登录 GitHub 后即可查看你已批准的拉取请求。");
     expect(reviewedView.webview.html).toContain("暂无已批准的拉取请求");
+    expect(reviewedView.webview.html).toContain("展开全部仓库");
+    expect(reviewedView.webview.html).toContain("折叠全部仓库");
 
     const mineView = createMockWebviewView();
     const mineProvider = new PrSidebarViewProvider("mine", actions);

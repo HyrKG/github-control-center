@@ -68,6 +68,8 @@ export function createSidebarStrings(viewKind: SidebarViewKind): ISidebarStrings
       noMatchingPrs: vscode.l10n.t("No matching pull requests"),
       favoriteRepo: vscode.l10n.t("Favorite repository"),
       unfavoriteRepo: vscode.l10n.t("Unfavorite repository"),
+      expandAllRepos: vscode.l10n.t("Expand all repositories"),
+      collapseAllRepos: vscode.l10n.t("Collapse all repositories"),
     },
     ciStates: {
       SUCCESS: vscode.l10n.t("SUCCESS"),

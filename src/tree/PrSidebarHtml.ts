@@ -27,6 +27,8 @@ export interface ISidebarClientStrings {
   noMatchingPrs: string;
   favoriteRepo: string;
   unfavoriteRepo: string;
+  expandAllRepos: string;
+  collapseAllRepos: string;
 }
 
 export interface ISidebarFileView {
@@ -149,6 +151,9 @@ const SIDEBAR_CSS = `
   --ghcc-input-fg: var(--vscode-input-foreground, var(--ghcc-fg));
   --ghcc-input-placeholder: var(--vscode-input-placeholderForeground, var(--ghcc-muted));
   --ghcc-input-border: var(--vscode-input-border, var(--ghcc-border));
+  --ghcc-input-option-active-bg: var(--vscode-inputOption-activeBackground, var(--ghcc-active-bg));
+  --ghcc-input-option-active-border: var(--vscode-inputOption-activeBorder, var(--ghcc-focus));
+  --ghcc-input-option-active-fg: var(--vscode-inputOption-activeForeground, var(--ghcc-btn-fg));
   --ghcc-favorite-fill: #ffd43b;
   --ghcc-favorite-stroke: #c98a00;
   --ghcc-favorite-page-fill: #fff9db;
@@ -197,6 +202,9 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   width: 100%;
   max-width: 100%;
   padding: 5px 8px 6px;
@@ -206,10 +214,10 @@ html, body {
 }
 
 .search-input-wrap {
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   gap: 5px;
-  width: 100%;
   min-width: 0;
   height: 24px;
   padding: 0 4px 0 7px;
@@ -280,6 +288,49 @@ html, body {
 .search-clear svg {
   width: 11px;
   height: 11px;
+}
+
+.search-action-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--ghcc-input-border);
+  border-radius: 2px;
+  background: var(--ghcc-input-bg);
+  color: var(--ghcc-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.search-action-btn:hover:not(:disabled) {
+  background: var(--ghcc-hover-bg);
+  color: var(--ghcc-fg);
+}
+
+.search-action-btn.is-active,
+.search-action-btn.is-active:hover:not(:disabled) {
+  background: var(--ghcc-input-option-active-bg);
+  border-color: var(--ghcc-input-option-active-border);
+  color: var(--ghcc-input-option-active-fg);
+}
+
+.search-action-btn:focus-visible {
+  outline: 1px solid var(--ghcc-focus);
+  outline-offset: -1px;
+}
+
+.search-action-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.search-action-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 #search-bar.is-hidden,
@@ -909,13 +960,14 @@ const SIDEBAR_SCRIPT = `
   var strings = cfg.strings || {};
   var snapshot = cfg.initialSnapshot || { signedIn: false, layout: "tree", groups: [] };
   var persisted = (typeof vscode.getState === "function" && vscode.getState()) || {};
-  var collapsedRepos = new Set(Array.isArray(persisted.collapsedRepos) ? persisted.collapsedRepos : []);
+  var expandedRepos = new Set(Array.isArray(persisted.expandedRepos) ? persisted.expandedRepos : []);
   var collapsedFolders = new Set(Array.isArray(persisted.collapsedFolders) ? persisted.collapsedFolders : []);
   var searchQuery = typeof persisted.searchQuery === "string" ? persisted.searchQuery : "";
   var searchBar = document.getElementById("search-bar");
   var treeRoot = document.getElementById("tree-root");
   var searchInput = null;
   var searchClearBtn = null;
+  var toggleAllReposBtn = null;
   var isComposing = false;
   var focusedRowId = null;
   var selectedRowId = null;
@@ -998,12 +1050,22 @@ const SIDEBAR_SCRIPT = `
     starFilled: [
       { tag: "path", d: "M8 2.1l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.04l-3.5 1.84.67-3.9-2.84-2.76 3.92-.57L8 2.1z", stroke: "currentColor", sw: "1.1", fill: "currentColor", join: "round" },
     ],
+    expandAll: [
+      { tag: "path", d: "M4.5 4.5V3A1 1 0 0 1 5.5 2h7.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-1.5", stroke: "currentColor", sw: "1.2", fill: "none", cap: "round", join: "round" },
+      { tag: "rect", x: "2", y: "4.5", width: "9.5", height: "9.5", rx: "1.4", stroke: "currentColor", sw: "1.25", fill: "none" },
+      { tag: "path", d: "M6.75 7v4.5M4.5 9.25h4.5", stroke: "currentColor", sw: "1.35", fill: "none", cap: "round" },
+    ],
+    collapseAll: [
+      { tag: "path", d: "M4.5 4.5V3A1 1 0 0 1 5.5 2h7.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-1.5", stroke: "currentColor", sw: "1.2", fill: "none", cap: "round", join: "round" },
+      { tag: "rect", x: "2", y: "4.5", width: "9.5", height: "9.5", rx: "1.4", stroke: "currentColor", sw: "1.25", fill: "none" },
+      { tag: "path", d: "M4.5 9.25h4.5", stroke: "currentColor", sw: "1.35", fill: "none", cap: "round" },
+    ],
   };
 
   function persistUiState() {
     if (typeof vscode.setState === "function") {
       vscode.setState({
-        collapsedRepos: Array.from(collapsedRepos),
+        expandedRepos: Array.from(expandedRepos),
         collapsedFolders: Array.from(collapsedFolders),
         searchQuery: searchQuery,
       });
@@ -1521,6 +1583,37 @@ const SIDEBAR_SCRIPT = `
     }
   }
 
+  function areAllReposExpanded(groups) {
+    if (!groups || groups.length === 0) {
+      return false;
+    }
+    for (var i = 0; i < groups.length; i++) {
+      if (!expandedRepos.has(groups[i].repo)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function updateToggleAllReposButton(searching, visibleGroups) {
+    if (!toggleAllReposBtn) { return; }
+    var isDisabled = Boolean(searching || !visibleGroups || visibleGroups.length === 0);
+    var allExpanded = !isDisabled && areAllReposExpanded(visibleGroups);
+    var label = allExpanded
+      ? (strings.collapseAllRepos || "Collapse all repositories")
+      : (strings.expandAllRepos || "Expand all repositories");
+    var iconName = allExpanded ? "collapseAll" : "expandAll";
+    toggleAllReposBtn.disabled = isDisabled;
+    toggleAllReposBtn.classList.toggle("is-active", allExpanded);
+    toggleAllReposBtn.setAttribute("aria-label", label);
+    toggleAllReposBtn.setAttribute("title", label);
+    toggleAllReposBtn.setAttribute("aria-pressed", allExpanded ? "true" : "false");
+    if (toggleAllReposBtn.getAttribute("data-icon") !== iconName) {
+      toggleAllReposBtn.setAttribute("data-icon", iconName);
+      toggleAllReposBtn.replaceChildren(createSvg(iconName));
+    }
+  }
+
   function initSearchBar() {
     if (!searchBar) { return; }
     var wrap = document.createElement("div");
@@ -1568,9 +1661,38 @@ const SIDEBAR_SCRIPT = `
       clearSearch(true);
     });
 
+    toggleAllReposBtn = document.createElement("button");
+    toggleAllReposBtn.type = "button";
+    toggleAllReposBtn.className = "search-action-btn";
+    toggleAllReposBtn.setAttribute("id", "toggle-all-repos");
+    toggleAllReposBtn.addEventListener("click", function () {
+      if (toggleAllReposBtn.disabled || parseSearchGroups(searchQuery).length > 0) {
+        return;
+      }
+      var rawGroups = snapshot.groups || [];
+      var nonEmptyGroups = [];
+      for (var i = 0; i < rawGroups.length; i++) {
+        if (rawGroups[i].prs && rawGroups[i].prs.length > 0) {
+          nonEmptyGroups.push(rawGroups[i]);
+        }
+      }
+      if (nonEmptyGroups.length === 0) {
+        return;
+      }
+      if (areAllReposExpanded(nonEmptyGroups)) {
+        expandedRepos.clear();
+      } else {
+        for (var j = 0; j < rawGroups.length; j++) {
+          expandedRepos.add(rawGroups[j].repo);
+        }
+      }
+      persistUiState();
+      render(false);
+    });
+
     wrap.appendChild(searchInput);
     wrap.appendChild(searchClearBtn);
-    searchBar.replaceChildren(wrap);
+    searchBar.replaceChildren(wrap, toggleAllReposBtn);
   }
 
   function render(restoreFocus) {
@@ -1591,6 +1713,7 @@ const SIDEBAR_SCRIPT = `
     }
 
     if (!snapshot.signedIn) {
+      updateToggleAllReposButton(true, []);
       var signInWrap = document.createElement("div");
       signInWrap.className = "empty-state";
       var signInMsg = document.createElement("p");
@@ -1612,6 +1735,7 @@ const SIDEBAR_SCRIPT = `
     var isSearching = searchGroups.length > 0;
 
     if (!hasGroups) {
+      updateToggleAllReposButton(isSearching, []);
       var emptyWrap = document.createElement("div");
       emptyWrap.className = "empty-state";
       var emptyMsg = document.createElement("p");
@@ -1638,6 +1762,8 @@ const SIDEBAR_SCRIPT = `
       }
     }
 
+    updateToggleAllReposButton(isSearching, visibleGroups);
+
     if (visibleGroups.length === 0) {
       var noMatchWrap = document.createElement("div");
       noMatchWrap.className = "empty-state";
@@ -1655,7 +1781,7 @@ const SIDEBAR_SCRIPT = `
     for (var i = 0; i < visibleGroups.length; i++) {
       var group = visibleGroups[i];
       var repoRowId = "repo:" + group.repo;
-      var repoExpanded = isSearching || !collapsedRepos.has(group.repo);
+      var repoExpanded = isSearching || expandedRepos.has(group.repo);
 
       var repoRow = document.createElement("div");
       repoRow.className = group.favorite ? "row repo-row is-favorite" : "row repo-row";
@@ -1716,10 +1842,10 @@ const SIDEBAR_SCRIPT = `
             setActiveRow(id, true);
             return;
           }
-          if (collapsedRepos.has(repoNameKey)) {
-            collapsedRepos.delete(repoNameKey);
+          if (expandedRepos.has(repoNameKey)) {
+            expandedRepos.delete(repoNameKey);
           } else {
-            collapsedRepos.add(repoNameKey);
+            expandedRepos.add(repoNameKey);
           }
           persistUiState();
           focusedRowId = id;
@@ -1862,7 +1988,7 @@ const SIDEBAR_SCRIPT = `
       if (kind === "repo") {
         var repo = current.getAttribute("data-repo");
         if (!expanded && repo) {
-          collapsedRepos.delete(repo);
+          expandedRepos.add(repo);
           persistUiState();
           render(true);
         } else if (currentIndex + 1 < rows.length) {
@@ -1894,7 +2020,7 @@ const SIDEBAR_SCRIPT = `
       if (kind === "repo" && isExpanded) {
         var rKey = current.getAttribute("data-repo");
         if (rKey && !isSearching) {
-          collapsedRepos.add(rKey);
+          expandedRepos.delete(rKey);
           persistUiState();
           render(true);
         }
@@ -1946,7 +2072,7 @@ const SIDEBAR_SCRIPT = `
       } else if (kind === "repo") {
         var toggleRepo = current.getAttribute("data-repo");
         if (toggleRepo && !isSearching) {
-          if (collapsedRepos.has(toggleRepo)) { collapsedRepos.delete(toggleRepo); } else { collapsedRepos.add(toggleRepo); }
+          if (expandedRepos.has(toggleRepo)) { expandedRepos.delete(toggleRepo); } else { expandedRepos.add(toggleRepo); }
           persistUiState();
           render(true);
         }
