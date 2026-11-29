@@ -30,6 +30,10 @@ const DEFAULT_STRINGS: ISidebarClientStrings = {
   noMatchingPrs: "No matching pull requests",
   favoriteRepo: "Favorite repository",
   unfavoriteRepo: "Unfavorite repository",
+  expandAllRepos: "Expand all repositories",
+  collapseAllRepos: "Collapse all repositories",
+  expandAllFolders: "Expand all folders",
+  collapseAllFolders: "Collapse all folders",
 };
 
 function extractScripts(html: string): { bootJson: string; scriptCode: string } {
@@ -100,6 +104,7 @@ class MockElement {
   value = "";
   tabIndex = 0;
   selected = false;
+  disabled = false;
 
   constructor(
     tagName: string,
@@ -168,6 +173,9 @@ class MockElement {
   }
 
   click(): void {
+    if (this.disabled) {
+      return;
+    }
     this.dispatchEvent({ type: "click", stopped: false, defaultPrevented: false, stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } });
   }
 
@@ -512,6 +520,13 @@ describe("renderSidebarHtml security & CSS priority", () => {
     // Uses overflow-x: clip on html, body so position: sticky #search-bar sticks to viewport
     expect(html).toMatch(/html,\s*body\s*\{[^}]*overflow-x:\s*clip;/s);
     expect(html).not.toMatch(/html,\s*body\s*\{[^}]*overflow-x:\s*hidden;/s);
+    // Search bar uses flex single-row layout with fixed 24x24 expand/collapse-all button so 180px narrow sidebars never overflow
+    expect(html).toMatch(/#search-bar\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:\s*4px;/s);
+    expect(html).toMatch(/\.search-input-wrap\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;/s);
+    expect(html).toMatch(/\.search-action-btn\s*\{[^}]*flex:\s*0 0 auto;[^}]*width:\s*24px;[^}]*height:\s*24px;/s);
+    expect(html).toContain(".search-action-btn:disabled");
+    expect(html).toMatch(/\.pr-folder-toggle-btn\s*\{[^}]*flex:\s*0 0 auto;[^}]*width:\s*18px;[^}]*height:\s*16px;/s);
+    expect(html).toContain(".pr-folder-toggle-btn.is-active");
     // Uses VS Code theme CSS variables
     expect(html).toContain("--vscode-sideBar-background");
     expect(html).toContain("--vscode-charts-green");
@@ -542,7 +557,10 @@ describe("sidebar webview runtime (node:vm)", () => {
   });
 
   it("renders repo groups, PR rows, compacted folders, and file rows with explicit right-aligned +0/-1,320 diffstats", () => {
-    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"));
+    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), {
+      expandedRepos: ["acme/control-center"],
+      expandedFolders: ["PR_1:src/components"],
+    });
 
     const repoRows = vm.mockDocument.app.querySelectorAll(".repo-row");
     expect(repoRows).toHaveLength(1);
@@ -556,10 +574,13 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(prRows[0].findAll((el) => el.classList.contains("pr-num"))[0].textContent).toBe("#42");
     expect(prRows[0].findAll((el) => el.classList.contains("diff-add"))[0].textContent).toBe("+1,895");
     expect(prRows[0].findAll((el) => el.classList.contains("diff-del"))[0].textContent).toBe("-1,422");
-    // Hover actions live exclusively inside .pr-line-2 (never .pr-line-1)
+    // Hover actions live exclusively inside .pr-line-2 (never .pr-line-1), and .pr-folder-toggle-btn sits between .pr-meta and .pr-actions
     const line1 = prRows[0].findAll((el) => el.classList.contains("pr-line-1"))[0];
     const line2 = prRows[0].findAll((el) => el.classList.contains("pr-line-2"))[0];
     expect(line1.findAll((el) => el.classList.contains("pr-actions"))).toHaveLength(0);
+    expect(line2.children[0].classList.contains("pr-meta")).toBe(true);
+    expect(line2.children[1].classList.contains("pr-folder-toggle-btn")).toBe(true);
+    expect(line2.children[2].classList.contains("pr-actions")).toBe(true);
     const actionBtns = line2.findAll((el) => el.classList.contains("pr-action-btn"));
     expect(actionBtns).toHaveLength(3);
     expect(actionBtns.map((btn) => btn.getAttribute("aria-label"))).toEqual([
@@ -592,7 +613,7 @@ describe("sidebar webview runtime (node:vm)", () => {
       ["README.md", "+1,868", "-102"],
     ]);
 
-    // Tree layout omits .file-dir; flat layout shows .file-dir
+    // Tree layout omits .file-dir; flat layout shows .file-dir and hides .pr-folder-toggle-btn
     expect(vm.mockDocument.app.querySelectorAll(".file-dir")).toHaveLength(0);
     const firstFileContext = JSON.parse(fileRows[0].getAttribute("data-vscode-context")!);
     expect(firstFileContext).toEqual({
@@ -604,12 +625,16 @@ describe("sidebar webview runtime (node:vm)", () => {
 
     vm.sendState(sampleExpandedSnapshot("flat"));
     expect(vm.mockDocument.app.querySelectorAll(".folder-row")).toHaveLength(0);
+    expect(vm.mockDocument.app.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
     const flatDirs = vm.mockDocument.app.querySelectorAll(".file-dir").map((el) => el.textContent);
     expect(flatDirs).toEqual(["src/components", "src/components"]);
   });
 
   it("handles PR actions, checkbox optimistic toggle without opening diff, rollback from host, and retry on load error", () => {
-    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"));
+    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), {
+      expandedRepos: ["acme/control-center"],
+      expandedFolders: ["PR_1:src/components"],
+    });
     vm.postMessage.mockClear();
 
     const prRow = vm.mockDocument.app.querySelectorAll(".pr-row")[0];
@@ -674,7 +699,7 @@ describe("sidebar webview runtime (node:vm)", () => {
   it("shows temporary copied state on copyPrUrl click, resets timer on repeat click, and survives re-render", () => {
     vi.useFakeTimers();
     try {
-      const vm = bootSidebarVm(sampleExpandedSnapshot("tree"));
+      const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), { expandedRepos: ["acme/control-center"] });
       vm.postMessage.mockClear();
 
       const getCopyBtn = () => vm.mockDocument.app.querySelectorAll(".pr-row")[0].findAll((el) => el.classList.contains("pr-action-btn"))[0];
@@ -716,7 +741,10 @@ describe("sidebar webview runtime (node:vm)", () => {
   });
 
   it("supports keyboard navigation: arrows, expand/collapse, Enter, and Space viewed toggle", () => {
-    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"));
+    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), {
+      expandedRepos: ["acme/control-center"],
+      expandedFolders: ["PR_1:src/components"],
+    });
     vm.postMessage.mockClear();
 
     const rows = () => vm.mockDocument.app.querySelectorAll("[data-row-id]");
@@ -816,7 +844,7 @@ describe("sidebar webview runtime (node:vm)", () => {
       ],
     };
 
-    const vm = bootSidebarVm(snap);
+    const vm = bootSidebarVm(snap, { expandedRepos: [xssRepo] });
     // Raw closing/opening tags must never appear unescaped in the boot JSON script block
     expect(vm.html).not.toContain('<script>alert("xss")</script>');
     expect(vm.html).not.toContain("<img src=x");
@@ -898,18 +926,20 @@ describe("sidebar webview runtime (node:vm)", () => {
       ],
     };
 
-    // Start with org/alpha-service collapsed in persisted state
-    const vm = bootSidebarVm(multiRepoSnapshot, { collapsedRepos: ["org/alpha-service"] });
+    // Start with only org/beta-web expanded in persisted state (org/alpha-service collapsed)
+    const vm = bootSidebarVm(multiRepoSnapshot, { expandedRepos: ["org/beta-web"] });
     expect(vm.mockDocument.searchBar.classList.contains("is-hidden")).toBe(false);
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(1); // only beta-web's PR visible
 
     const initialInput = vm.mockDocument.getElementById("search-input")!;
     const clearBtn = vm.mockDocument.getElementById("search-clear")!;
+    const toggleAllBtn = vm.mockDocument.getElementById("toggle-all-repos")!;
     expect(initialInput).not.toBeNull();
     expect(initialInput.getAttribute("placeholder")).toBe("Filter PR title (space: AND, |: OR)…");
     expect(initialInput.getAttribute("aria-label")).toBe("Filter PR title (space: AND, |: OR)…");
     expect(initialInput.getAttribute("title")).toBe("Filter PR title (space: AND, |: OR)…");
     expect(clearBtn.classList.contains("is-hidden")).toBe(true);
+    expect(toggleAllBtn.disabled).toBe(false);
 
     // Ctrl+F focuses and selects the search input
     const ctrlF = vm.mockDocument.emitKeydown("f", { ctrlKey: true });
@@ -917,11 +947,12 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(vm.mockDocument.activeElement).toBe(initialInput);
     expect(initialInput.selected).toBe(true);
 
-    // Typing #4911 matches PR_9 (title contains (#4911)), hides org/beta-web, temporarily auto-expands org/alpha-service, and updates badge count to 1
+    // Typing #4911 matches PR_9 (title contains (#4911)), hides org/beta-web, temporarily auto-expands org/alpha-service, updates badge count to 1, and disables toggle-all button
     initialInput.input("#4911");
     expect(vm.mockDocument.getElementById("search-input")).toBe(initialInput);
     expect(vm.mockDocument.activeElement).toBe(initialInput);
     expect(clearBtn.classList.contains("is-hidden")).toBe(false);
+    expect(toggleAllBtn.disabled).toBe(true);
     const matchedRepos = vm.mockDocument.treeRoot.querySelectorAll(".repo-row");
     expect(matchedRepos).toHaveLength(1);
     expect(matchedRepos[0].getAttribute("data-repo")).toBe("org/alpha-service");
@@ -947,19 +978,22 @@ describe("sidebar webview runtime (node:vm)", () => {
     initialInput.input("EXPIRED TOKEN");
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_26"]);
 
-    // Escape clears search and restores original collapsedRepos state (org/alpha-service collapsed again)
+    // Escape clears search and restores original expandedRepos state (org/alpha-service collapsed again) and re-enables toggle-all button
     const esc = vm.mockDocument.emitKeydown("Escape");
     expect(esc.defaultPrevented).toBe(true);
     expect(initialInput.value).toBe("");
     expect(clearBtn.classList.contains("is-hidden")).toBe(true);
+    expect(toggleAllBtn.disabled).toBe(false);
     expect(vm.mockDocument.treeRoot.querySelectorAll(".repo-row")).toHaveLength(2);
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_5001"]);
 
-    // Clear button also clears search and keeps focus in #search-input
+    // Clear button also clears search, keeps focus in #search-input, and re-enables toggle-all button
     initialInput.input("polish");
+    expect(toggleAllBtn.disabled).toBe(true);
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(1);
     clearBtn.click();
     expect(initialInput.value).toBe("");
+    expect(toggleAllBtn.disabled).toBe(false);
     expect(vm.mockDocument.activeElement).toBe(initialInput);
     expect(vm.mockDocument.treeRoot.querySelectorAll(".repo-row")).toHaveLength(2);
 
@@ -1042,9 +1076,10 @@ describe("sidebar webview runtime (node:vm)", () => {
       ],
     };
 
-    const vm = bootSidebarVm(snap, { collapsedRepos: ["org/alpha-service"] });
+    const vm = bootSidebarVm(snap, { expandedRepos: ["org/beta-web"] });
     const searchInput = vm.mockDocument.getElementById("search-input")!;
     const clearBtn = vm.mockDocument.getElementById("search-clear")!;
+    const toggleAllBtn = vm.mockDocument.getElementById("toggle-all-repos")!;
 
     const matchedPrIds = () =>
       vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"));
@@ -1056,6 +1091,7 @@ describe("sidebar webview runtime (node:vm)", () => {
 
     // 1. Space = AND (order-independent); missing any term does not match
     searchInput.input("打击 FEAT");
+    expect(toggleAllBtn.disabled).toBe(true);
     expect(matchedPrIds()).toEqual(["PR_9"]);
     searchInput.input("feat   token");
     expect(matchedPrIds()).toEqual([]);
@@ -1095,10 +1131,11 @@ describe("sidebar webview runtime (node:vm)", () => {
 
     // 6. Separator-only or whitespace-only query is treated as inactive search (isSearching = false):
     //    collapsed repos stay collapsed, expanded repos can collapse via ArrowLeft, no false "No matching pull requests",
-    //    and clear button remains visible and clears via Escape or click
+    //    toggle-all-repos button remains enabled, and clear button remains visible and clears via Escape or click
     for (const emptySyntaxQuery of [" | | ", "   "]) {
       searchInput.input(emptySyntaxQuery);
       expect(clearBtn.classList.contains("is-hidden")).toBe(false);
+      expect(toggleAllBtn.disabled).toBe(false);
       expect(vm.mockDocument.treeRoot.textContent).not.toContain("No matching pull requests");
       expect(vm.mockDocument.treeRoot.querySelectorAll(".repo-row")).toHaveLength(2);
       expect(matchedPrIds()).toEqual(["PR_30"]); // org/alpha-service remains collapsed
@@ -1185,9 +1222,10 @@ describe("sidebar webview runtime (node:vm)", () => {
       ],
     };
 
-    const vm = bootSidebarVm(snap);
+    const vm = bootSidebarVm(snap, { expandedRepos: ["org/alpha-service"] });
     const searchInput = vm.mockDocument.getElementById("search-input")!;
     const clearBtn = vm.mockDocument.getElementById("search-clear")!;
+    const toggleAllBtn = vm.mockDocument.getElementById("toggle-all-repos")!;
     vm.setState.mockClear();
     vm.postMessage.mockClear();
 
@@ -1216,13 +1254,22 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_9"]);
     expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ searchQuery: "打击反馈" }));
 
-    // Focusing #search-clear (e.g. via Tab) and pressing Enter or Space must NOT be intercepted by tree keyboard navigation
+    // Focusing #search-clear or #toggle-all-repos (e.g. via Tab) and pressing Enter or Space must NOT be intercepted by tree keyboard navigation
     clearBtn.focus();
     const clearEnter = vm.mockDocument.emitKeydown("Enter");
     expect(clearEnter.defaultPrevented).toBe(false);
     const clearSpace = vm.mockDocument.emitKeydown(" ");
     expect(clearSpace.defaultPrevented).toBe(false);
     expect(vm.mockDocument.activeElement).toBe(clearBtn);
+
+    clearBtn.click();
+    expect(toggleAllBtn.disabled).toBe(false);
+    toggleAllBtn.focus();
+    const toggleEnter = vm.mockDocument.emitKeydown("Enter");
+    expect(toggleEnter.defaultPrevented).toBe(false);
+    const toggleSpace = vm.mockDocument.emitKeydown(" ");
+    expect(toggleSpace.defaultPrevented).toBe(false);
+    expect(vm.mockDocument.activeElement).toBe(toggleAllBtn);
     expect(vm.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ command: "openPrDetails" }));
   });
 
@@ -1244,7 +1291,7 @@ describe("sidebar webview runtime (node:vm)", () => {
       ],
     };
 
-    const vm = bootSidebarVm(snap);
+    const vm = bootSidebarVm(snap, { expandedRepos: ["org/starred-repo"] });
     expect(vm.html).not.toContain("--ghcc-favorite: var(--vscode-charts-yellow");
     expect(vm.html).toContain("--ghcc-favorite-fill: #ffd43b;");
     expect(vm.html).toContain("--ghcc-favorite-stroke: #c98a00;");
@@ -1273,7 +1320,7 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(regularBtn.classList.contains("is-favorite")).toBe(false);
     expect(regularBtn.getAttribute("aria-label")).toBe("Favorite repository");
 
-    // Clicking star button sends toggleFavoriteRepo and does NOT collapse the repo
+    // Clicking star button sends toggleFavoriteRepo and preserves each repo's expand/collapse state
     vm.postMessage.mockClear();
     starredBtn.click();
     expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "toggleFavoriteRepo", repo: "org/starred-repo" });
@@ -1282,6 +1329,583 @@ describe("sidebar webview runtime (node:vm)", () => {
     vm.postMessage.mockClear();
     regularBtn.click();
     expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "toggleFavoriteRepo", repo: "org/regular-repo" });
-    expect(vm.mockDocument.treeRoot.querySelectorAll(".repo-row")[1].getAttribute("aria-expanded")).toBe("true");
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".repo-row")[1].getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("defaults all repositories to collapsed (ignoring legacy collapsedRepos), expands individually, and preserves PR and folder defaults", () => {
+    const expandedTree = buildSidebarFileTree(
+      [
+        { path: "src/main/item.ts", changeType: "MODIFIED", additions: 4, deletions: 1, viewedState: "UNVIEWED" },
+        { path: "src/test/itemTest.ts", changeType: "ADDED", additions: 3, deletions: 0, viewedState: "UNVIEWED" },
+      ],
+      (file) => ({
+        path: file.path,
+        name: file.path.slice(file.path.lastIndexOf("/") + 1),
+        dir: file.path.slice(0, file.path.lastIndexOf("/")),
+        changeType: file.changeType,
+        additions: file.additions,
+        deletions: file.deletions,
+        viewed: false,
+        tooltip: file.path,
+      }),
+    );
+    const multiRepoSnap: ISidebarSnapshot = {
+      signedIn: true,
+      layout: "tree",
+      groups: [
+        {
+          repo: "org/alpha",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_A",
+              number: 10,
+              title: "Alpha PR",
+              repo: "org/alpha",
+              author: "alice",
+              isDraft: false,
+              ciState: "SUCCESS",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 10,
+              deletions: 2,
+              meta: "alice · opened today",
+              tooltip: "Alpha PR",
+              expanded: false,
+              filesState: { status: "idle" },
+            },
+          ],
+        },
+        {
+          repo: "org/beta",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_B",
+              number: 20,
+              title: "Beta PR",
+              repo: "org/beta",
+              author: "bob",
+              isDraft: false,
+              ciState: "NONE",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 7,
+              deletions: 1,
+              meta: "bob · opened today",
+              tooltip: "Beta PR",
+              expanded: true,
+              filesState: { status: "loaded", totalCount: 2, folders: expandedTree.folders, files: expandedTree.files },
+            },
+          ],
+        },
+      ],
+    };
+
+    // 1. Fresh state -> all repos collapsed by default, zero PR rows rendered
+    const vm = bootSidebarVm(multiRepoSnap);
+    const repoRows = () => vm.mockDocument.treeRoot.querySelectorAll(".repo-row");
+    expect(repoRows().map((el) => [el.getAttribute("data-repo"), el.getAttribute("aria-expanded")])).toEqual([
+      ["org/alpha", "false"],
+      ["org/beta", "false"],
+    ]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
+
+    // 2. Legacy persisted collapsedRepos key is ignored -> still defaults to all repos collapsed
+    const legacyVm = bootSidebarVm(multiRepoSnap, { collapsedRepos: [] });
+    expect(legacyVm.mockDocument.treeRoot.querySelectorAll(".repo-row").map((el) => el.getAttribute("aria-expanded"))).toEqual([
+      "false",
+      "false",
+    ]);
+    expect(legacyVm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
+
+    // 3. Click first repo -> only org/alpha opens; PR inside remains collapsed by default
+    repoRows()[0].click();
+    expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => [el.getAttribute("data-pr-id"), el.getAttribute("aria-expanded")])).toEqual([
+      ["PR_A", "false"],
+    ]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["org/alpha"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // 4. Click second repo -> org/beta opens too; its already-expanded PR expands intermediate folder ("src") and keeps leaf package folders ("main", "test") collapsed
+    repoRows()[1].click();
+    expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["true", "true"]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_A", "PR_B"]);
+    const folders = vm.mockDocument.treeRoot.querySelectorAll(".folder-row");
+    expect(folders.map((el) => [el.getAttribute("data-folder-key"), el.getAttribute("aria-expanded")])).toEqual([
+      ["PR_B:src", "true"],
+      ["PR_B:src/main", "false"],
+      ["PR_B:src/test", "false"],
+    ]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".file-row")).toHaveLength(0);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["org/alpha", "org/beta"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // 5. Click first repo again -> collapses only org/alpha
+    repoRows()[0].click();
+    expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["org/beta"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+  });
+
+  it("expands and collapses repositories via keyboard (ArrowRight, ArrowLeft, Enter, Space)", () => {
+    const snap: ISidebarSnapshot = {
+      signedIn: true,
+      layout: "tree",
+      groups: [
+        {
+          repo: "org/alpha",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_1",
+              number: 1,
+              title: "Keyboard PR",
+              repo: "org/alpha",
+              author: "alice",
+              isDraft: false,
+              ciState: "SUCCESS",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 1,
+              deletions: 0,
+              meta: "alice · opened today",
+              tooltip: "Keyboard PR",
+              expanded: false,
+              filesState: { status: "idle" },
+            },
+          ],
+        },
+      ],
+    };
+
+    const vm = bootSidebarVm(snap);
+    const repoRow = () => vm.mockDocument.treeRoot.querySelectorAll(".repo-row")[0];
+    expect(repoRow().getAttribute("aria-expanded")).toBe("false");
+
+    // ArrowRight expands collapsed repo and persists expandedRepos
+    repoRow().focus();
+    vm.mockDocument.emitKeydown("ArrowRight");
+    expect(repoRow().getAttribute("aria-expanded")).toBe("true");
+    expect(vm.mockDocument.activeElement).toBe(repoRow());
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(1);
+    expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ expandedRepos: ["org/alpha"] }));
+
+    // Second ArrowRight moves focus into the PR child, ArrowLeft returns to repo, ArrowLeft collapses repo
+    vm.mockDocument.emitKeydown("ArrowRight");
+    expect(vm.mockDocument.activeElement?.getAttribute("data-row-kind")).toBe("pr");
+    vm.mockDocument.emitKeydown("ArrowLeft");
+    expect(vm.mockDocument.activeElement).toBe(repoRow());
+    vm.mockDocument.emitKeydown("ArrowLeft");
+    expect(repoRow().getAttribute("aria-expanded")).toBe("false");
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
+    expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ expandedRepos: [] }));
+
+    // Enter toggles repo expand/collapse
+    vm.mockDocument.emitKeydown("Enter");
+    expect(repoRow().getAttribute("aria-expanded")).toBe("true");
+    expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ expandedRepos: ["org/alpha"] }));
+    vm.mockDocument.emitKeydown("Enter");
+    expect(repoRow().getAttribute("aria-expanded")).toBe("false");
+    expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ expandedRepos: [] }));
+
+    // Space toggles repo expand/collapse
+    vm.mockDocument.emitKeydown(" ");
+    expect(repoRow().getAttribute("aria-expanded")).toBe("true");
+    expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ expandedRepos: ["org/alpha"] }));
+    vm.mockDocument.emitKeydown(" ");
+    expect(repoRow().getAttribute("aria-expanded")).toBe("false");
+    expect(vm.setState).toHaveBeenLastCalledWith(expect.objectContaining({ expandedRepos: [] }));
+  });
+
+  it("toggles all repositories via #toggle-all-repos dual-state button, persists expandedRepos, and disables during search or empty results", () => {
+    const snap: ISidebarSnapshot = {
+      signedIn: true,
+      layout: "tree",
+      groups: [
+        {
+          repo: "org/alpha",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_1",
+              number: 1,
+              title: "Alpha feature",
+              repo: "org/alpha",
+              author: "alice",
+              isDraft: false,
+              ciState: "SUCCESS",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 10,
+              deletions: 0,
+              meta: "alice · opened today",
+              tooltip: "Alpha feature",
+              expanded: false,
+              filesState: { status: "idle" },
+            },
+          ],
+        },
+        {
+          repo: "org/beta",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_2",
+              number: 2,
+              title: "Beta fix",
+              repo: "org/beta",
+              author: "bob",
+              isDraft: false,
+              ciState: "FAILURE",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 3,
+              deletions: 2,
+              meta: "bob · opened today",
+              tooltip: "Beta fix",
+              expanded: false,
+              filesState: { status: "idle" },
+            },
+          ],
+        },
+      ],
+    };
+
+    const vm = bootSidebarVm(snap);
+    const searchBar = vm.mockDocument.searchBar;
+    const searchInput = vm.mockDocument.getElementById("search-input")!;
+    const clearBtn = vm.mockDocument.getElementById("search-clear")!;
+    const toggleAllBtn = vm.mockDocument.getElementById("toggle-all-repos")!;
+    const repoRows = () => vm.mockDocument.treeRoot.querySelectorAll(".repo-row");
+
+    // Layout placement: inside #search-bar right after .search-input-wrap
+    expect(searchBar.children).toHaveLength(2);
+    expect(searchBar.children[0].classList.contains("search-input-wrap")).toBe(true);
+    expect(searchBar.children[1]).toBe(toggleAllBtn);
+
+    // Initial state: all collapsed -> expand-all state, enabled, not active
+    expect(toggleAllBtn.disabled).toBe(false);
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("Expand all repositories");
+    expect(toggleAllBtn.getAttribute("title")).toBe("Expand all repositories");
+    expect(toggleAllBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(toggleAllBtn.getAttribute("data-icon")).toBe("expandAll");
+
+    // Partial expansion (1 of 2 repos) -> still shows "Expand all repositories"
+    repoRows()[0].click();
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("Expand all repositories");
+    expect(toggleAllBtn.getAttribute("data-icon")).toBe("expandAll");
+
+    // Click #toggle-all-repos -> expands all snapshot.groups, persists, switches to active "Collapse all repositories"
+    toggleAllBtn.focus();
+    toggleAllBtn.click();
+    expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["true", "true"]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_1", "PR_2"]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["org/alpha", "org/beta"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+    expect(toggleAllBtn.disabled).toBe(false);
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(true);
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("Collapse all repositories");
+    expect(toggleAllBtn.getAttribute("title")).toBe("Collapse all repositories");
+    expect(toggleAllBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(toggleAllBtn.getAttribute("data-icon")).toBe("collapseAll");
+    expect(vm.mockDocument.activeElement).toBe(toggleAllBtn);
+
+    // Click #toggle-all-repos again -> clears expandedRepos, collapses all, reverts to "Expand all repositories"
+    toggleAllBtn.click();
+    expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: [],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("Expand all repositories");
+    expect(toggleAllBtn.getAttribute("title")).toBe("Expand all repositories");
+    expect(toggleAllBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(toggleAllBtn.getAttribute("data-icon")).toBe("expandAll");
+
+    // Manually expanding every repo switches button to active collapse-all; collapsing one reverts it
+    repoRows()[0].click();
+    repoRows()[1].click();
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(true);
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("Collapse all repositories");
+    repoRows()[0].click();
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+    expect(toggleAllBtn.getAttribute("aria-label")).toBe("Expand all repositories");
+    // Reset to all collapsed
+    repoRows()[1].click();
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
+
+    // Searching disables #toggle-all-repos and prevents accidental state mutation; clearing restores collapsed state
+    searchInput.input("Beta");
+    expect(toggleAllBtn.disabled).toBe(true);
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+    expect(repoRows().map((el) => [el.getAttribute("data-repo"), el.getAttribute("aria-expanded")])).toEqual([
+      ["org/beta", "true"],
+    ]);
+    vm.setState.mockClear();
+    toggleAllBtn.click();
+    expect(vm.setState).not.toHaveBeenCalled();
+
+    // Zero search matches also keeps button disabled
+    searchInput.input("no-such-match");
+    expect(toggleAllBtn.disabled).toBe(true);
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+
+    // Clearing search restores collapsed repos and re-enables button
+    clearBtn.click();
+    expect(toggleAllBtn.disabled).toBe(false);
+    expect(toggleAllBtn.classList.contains("is-active")).toBe(false);
+    expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
+
+    // Signed-in empty groups while search bar stays visible also disables button
+    searchInput.input("Beta");
+    vm.sendState({ signedIn: true, layout: "tree", groups: [] });
+    expect(toggleAllBtn.disabled).toBe(true);
+  });
+
+  it("expands intermediate folders to packages by default, keeps folders with files collapsed, and supports single-folder and .pr-folder-toggle-btn expand/collapse all", () => {
+    const files: IPrFile[] = [
+      { path: "src/main/java/cn/hyrkg/iron/dungeon/command/DungeonCommand.java", changeType: "ADDED", additions: 42, deletions: 0, viewedState: "UNVIEWED" },
+      { path: "src/main/java/cn/hyrkg/iron/dungeon/compat/DungeonCompat.java", changeType: "MODIFIED", additions: 8, deletions: 2, viewedState: "UNVIEWED" },
+      { path: "src/main/java/cn/hyrkg/iron/dungeon/module/DungeonModule.java", changeType: "MODIFIED", additions: 15, deletions: 4, viewedState: "VIEWED" },
+      { path: "src/test/java/cn/hyrkg/iron/dungeon/command/DungeonCommandTest.java", changeType: "ADDED", additions: 30, deletions: 0, viewedState: "UNVIEWED" },
+      { path: "src/test/java/cn/hyrkg/iron/dungeon/module/DungeonModuleTest.java", changeType: "ADDED", additions: 25, deletions: 0, viewedState: "UNVIEWED" },
+      { path: "README.md", changeType: "MODIFIED", additions: 5, deletions: 1, viewedState: "UNVIEWED" },
+    ];
+    const toView = (file: IPrFile) => {
+      const slash = file.path.lastIndexOf("/");
+      return {
+        path: file.path,
+        name: file.path.slice(slash + 1),
+        dir: slash === -1 ? "" : file.path.slice(0, slash),
+        changeType: file.changeType,
+        additions: file.additions,
+        deletions: file.deletions,
+        viewed: file.viewedState === "VIEWED",
+        tooltip: file.path,
+      };
+    };
+    const tree = buildSidebarFileTree(files, toView);
+    const makeSnap = (overrides: { expanded?: boolean; layout?: "tree" | "flat"; filesState?: ISidebarSnapshot["groups"][0]["prs"][0]["filesState"] } = {}): ISidebarSnapshot => ({
+      signedIn: true,
+      layout: overrides.layout ?? "tree",
+      groups: [
+        {
+          repo: "hyrkg/iron-dungeon",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_1",
+              number: 7,
+              title: "feat: dungeon package refactor",
+              repo: "hyrkg/iron-dungeon",
+              author: "hyrkg",
+              isDraft: false,
+              ciState: "SUCCESS",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 125,
+              deletions: 7,
+              meta: "hyrkg · opened today",
+              tooltip: "feat: dungeon package refactor",
+              expanded: overrides.expanded ?? true,
+              filesState: overrides.filesState ?? {
+                status: "loaded",
+                totalCount: files.length,
+                folders: tree.folders,
+                files: tree.files,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const vm = bootSidebarVm(makeSnap(), { expandedRepos: ["hyrkg/iron-dungeon"] });
+    const folderStates = () =>
+      vm.mockDocument.treeRoot.querySelectorAll(".folder-row").map((el) => [
+        el.getAttribute("data-folder-key"),
+        el.getAttribute("aria-expanded"),
+      ]);
+    const filePaths = () =>
+      vm.mockDocument.treeRoot.querySelectorAll(".file-row").map((el) => el.getAttribute("data-file-path"));
+    const folderToggleBtn = () =>
+      vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")[0];
+
+    // 1. Default: intermediate folders (files: []) expand to package folders; leaf package folders (files.length > 0) stay collapsed; root README.md visible
+    expect(folderStates()).toEqual([
+      ["PR_1:src", "true"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon", "true"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon/command", "false"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon/compat", "false"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon/module", "false"],
+      ["PR_1:src/test/java/cn/hyrkg/iron/dungeon", "true"],
+      ["PR_1:src/test/java/cn/hyrkg/iron/dungeon/command", "false"],
+      ["PR_1:src/test/java/cn/hyrkg/iron/dungeon/module", "false"],
+    ]);
+    expect(filePaths()).toEqual(["README.md"]);
+
+    // .pr-folder-toggle-btn sits inside .pr-line-2 between .pr-meta and .pr-actions, initially in expand-all state
+    const line2 = vm.mockDocument.treeRoot.querySelectorAll(".pr-line-2")[0];
+    expect(line2.children[0].classList.contains("pr-meta")).toBe(true);
+    expect(line2.children[1]).toBe(folderToggleBtn());
+    expect(line2.children[2].classList.contains("pr-actions")).toBe(true);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(false);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("title")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("aria-pressed")).toBe("false");
+    expect(folderToggleBtn().getAttribute("data-icon")).toBe("expandAll");
+
+    // 2. Click leaf package folder "command" -> shows its Java file and writes only to expandedFolders; clicking again clears both sets
+    const mainCommandKey = "PR_1:src/main/java/cn/hyrkg/iron/dungeon/command";
+    vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[2].click();
+    expect(filePaths()).toEqual([
+      "src/main/java/cn/hyrkg/iron/dungeon/command/DungeonCommand.java",
+      "README.md",
+    ]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [mainCommandKey],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+    vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[2].click();
+    expect(filePaths()).toEqual(["README.md"]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // 3. Keyboard ArrowLeft / ArrowRight / Enter / Space on intermediate folder "src" and leaf folder
+    const srcRow = () => vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[0];
+    srcRow().focus();
+    vm.mockDocument.emitKeydown("ArrowLeft");
+    expect(folderStates()).toEqual([["PR_1:src", "false"]]);
+    expect(filePaths()).toEqual(["README.md"]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: ["PR_1:src"],
+      searchQuery: "",
+    });
+
+    vm.mockDocument.emitKeydown("ArrowRight");
+    expect(folderStates()).toHaveLength(8);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // Enter & Space toggle "src" cleanly as well
+    vm.mockDocument.emitKeydown("Enter");
+    expect(folderStates()).toEqual([["PR_1:src", "false"]]);
+    vm.mockDocument.emitKeydown(" ");
+    expect(folderStates()).toHaveLength(8);
+
+    // 4. .pr-folder-toggle-btn click 1 (Expand all) -> expands all 8 folders, shows all 6 files, activates collapse-all state, does NOT open PR details
+    vm.postMessage.mockClear();
+    folderToggleBtn().click();
+    expect(vm.postMessage).not.toHaveBeenCalled();
+    expect(folderStates().every(([, state]) => state === "true")).toBe(true);
+    expect(filePaths()).toEqual([
+      "src/main/java/cn/hyrkg/iron/dungeon/command/DungeonCommand.java",
+      "src/main/java/cn/hyrkg/iron/dungeon/compat/DungeonCompat.java",
+      "src/main/java/cn/hyrkg/iron/dungeon/module/DungeonModule.java",
+      "src/test/java/cn/hyrkg/iron/dungeon/command/DungeonCommandTest.java",
+      "src/test/java/cn/hyrkg/iron/dungeon/module/DungeonModuleTest.java",
+      "README.md",
+    ]);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(true);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Collapse all folders");
+    expect(folderToggleBtn().getAttribute("title")).toBe("Collapse all folders");
+    expect(folderToggleBtn().getAttribute("aria-pressed")).toBe("true");
+    expect(folderToggleBtn().getAttribute("data-icon")).toBe("collapseAll");
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon/command",
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon/compat",
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon/module",
+        "PR_1:src/test/java/cn/hyrkg/iron/dungeon/command",
+        "PR_1:src/test/java/cn/hyrkg/iron/dungeon/module",
+      ],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // 5. .pr-folder-toggle-btn click 2 (Collapse all) -> collapses every folder including intermediate folders, only root "src" + "README.md" visible
+    folderToggleBtn().click();
+    expect(vm.postMessage).not.toHaveBeenCalled();
+    expect(folderStates()).toEqual([["PR_1:src", "false"]]);
+    expect(filePaths()).toEqual(["README.md"]);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(false);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("title")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("aria-pressed")).toBe("false");
+    expect(folderToggleBtn().getAttribute("data-icon")).toBe("expandAll");
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: [
+        "PR_1:src",
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon",
+        "PR_1:src/test/java/cn/hyrkg/iron/dungeon",
+      ],
+      searchQuery: "",
+    });
+
+    // 6. .pr-folder-toggle-btn click 3 (Expand all again) + collapsing one leaf folder reverts button to expand-all state
+    folderToggleBtn().click();
+    expect(folderStates().every(([, state]) => state === "true")).toBe(true);
+    expect(filePaths()).toHaveLength(6);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(true);
+
+    vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[2].click();
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(false);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Expand all folders");
+
+    // 7. .pr-folder-toggle-btn is hidden when PR is collapsed, layout is flat, files are loading/error, or PR has no folders
+    vm.sendState(makeSnap({ expanded: false, filesState: { status: "idle" } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, layout: "flat", filesState: { status: "loaded", totalCount: files.length, folders: [], files: files.map(toView) } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, filesState: { status: "loading" } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, filesState: { status: "error", message: "boom" } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, filesState: { status: "loaded", totalCount: 1, folders: [], files: [toView(files[files.length - 1])] } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
   });
 });
