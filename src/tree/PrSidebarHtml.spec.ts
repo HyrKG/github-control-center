@@ -32,6 +32,8 @@ const DEFAULT_STRINGS: ISidebarClientStrings = {
   unfavoriteRepo: "Unfavorite repository",
   expandAllRepos: "Expand all repositories",
   collapseAllRepos: "Collapse all repositories",
+  expandAllFolders: "Expand all folders",
+  collapseAllFolders: "Collapse all folders",
 };
 
 function extractScripts(html: string): { bootJson: string; scriptCode: string } {
@@ -523,6 +525,8 @@ describe("renderSidebarHtml security & CSS priority", () => {
     expect(html).toMatch(/\.search-input-wrap\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;/s);
     expect(html).toMatch(/\.search-action-btn\s*\{[^}]*flex:\s*0 0 auto;[^}]*width:\s*24px;[^}]*height:\s*24px;/s);
     expect(html).toContain(".search-action-btn:disabled");
+    expect(html).toMatch(/\.pr-folder-toggle-btn\s*\{[^}]*flex:\s*0 0 auto;[^}]*width:\s*18px;[^}]*height:\s*16px;/s);
+    expect(html).toContain(".pr-folder-toggle-btn.is-active");
     // Uses VS Code theme CSS variables
     expect(html).toContain("--vscode-sideBar-background");
     expect(html).toContain("--vscode-charts-green");
@@ -553,7 +557,10 @@ describe("sidebar webview runtime (node:vm)", () => {
   });
 
   it("renders repo groups, PR rows, compacted folders, and file rows with explicit right-aligned +0/-1,320 diffstats", () => {
-    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), { expandedRepos: ["acme/control-center"] });
+    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), {
+      expandedRepos: ["acme/control-center"],
+      expandedFolders: ["PR_1:src/components"],
+    });
 
     const repoRows = vm.mockDocument.app.querySelectorAll(".repo-row");
     expect(repoRows).toHaveLength(1);
@@ -567,10 +574,13 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(prRows[0].findAll((el) => el.classList.contains("pr-num"))[0].textContent).toBe("#42");
     expect(prRows[0].findAll((el) => el.classList.contains("diff-add"))[0].textContent).toBe("+1,895");
     expect(prRows[0].findAll((el) => el.classList.contains("diff-del"))[0].textContent).toBe("-1,422");
-    // Hover actions live exclusively inside .pr-line-2 (never .pr-line-1)
+    // Hover actions live exclusively inside .pr-line-2 (never .pr-line-1), and .pr-folder-toggle-btn sits between .pr-meta and .pr-actions
     const line1 = prRows[0].findAll((el) => el.classList.contains("pr-line-1"))[0];
     const line2 = prRows[0].findAll((el) => el.classList.contains("pr-line-2"))[0];
     expect(line1.findAll((el) => el.classList.contains("pr-actions"))).toHaveLength(0);
+    expect(line2.children[0].classList.contains("pr-meta")).toBe(true);
+    expect(line2.children[1].classList.contains("pr-folder-toggle-btn")).toBe(true);
+    expect(line2.children[2].classList.contains("pr-actions")).toBe(true);
     const actionBtns = line2.findAll((el) => el.classList.contains("pr-action-btn"));
     expect(actionBtns).toHaveLength(3);
     expect(actionBtns.map((btn) => btn.getAttribute("aria-label"))).toEqual([
@@ -603,7 +613,7 @@ describe("sidebar webview runtime (node:vm)", () => {
       ["README.md", "+1,868", "-102"],
     ]);
 
-    // Tree layout omits .file-dir; flat layout shows .file-dir
+    // Tree layout omits .file-dir; flat layout shows .file-dir and hides .pr-folder-toggle-btn
     expect(vm.mockDocument.app.querySelectorAll(".file-dir")).toHaveLength(0);
     const firstFileContext = JSON.parse(fileRows[0].getAttribute("data-vscode-context")!);
     expect(firstFileContext).toEqual({
@@ -615,12 +625,16 @@ describe("sidebar webview runtime (node:vm)", () => {
 
     vm.sendState(sampleExpandedSnapshot("flat"));
     expect(vm.mockDocument.app.querySelectorAll(".folder-row")).toHaveLength(0);
+    expect(vm.mockDocument.app.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
     const flatDirs = vm.mockDocument.app.querySelectorAll(".file-dir").map((el) => el.textContent);
     expect(flatDirs).toEqual(["src/components", "src/components"]);
   });
 
   it("handles PR actions, checkbox optimistic toggle without opening diff, rollback from host, and retry on load error", () => {
-    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), { expandedRepos: ["acme/control-center"] });
+    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), {
+      expandedRepos: ["acme/control-center"],
+      expandedFolders: ["PR_1:src/components"],
+    });
     vm.postMessage.mockClear();
 
     const prRow = vm.mockDocument.app.querySelectorAll(".pr-row")[0];
@@ -727,7 +741,10 @@ describe("sidebar webview runtime (node:vm)", () => {
   });
 
   it("supports keyboard navigation: arrows, expand/collapse, Enter, and Space viewed toggle", () => {
-    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), { expandedRepos: ["acme/control-center"] });
+    const vm = bootSidebarVm(sampleExpandedSnapshot("tree"), {
+      expandedRepos: ["acme/control-center"],
+      expandedFolders: ["PR_1:src/components"],
+    });
     vm.postMessage.mockClear();
 
     const rows = () => vm.mockDocument.app.querySelectorAll("[data-row-id]");
@@ -1317,11 +1334,14 @@ describe("sidebar webview runtime (node:vm)", () => {
 
   it("defaults all repositories to collapsed (ignoring legacy collapsedRepos), expands individually, and preserves PR and folder defaults", () => {
     const expandedTree = buildSidebarFileTree(
-      [{ path: "src/sub/item.ts", changeType: "MODIFIED", additions: 4, deletions: 1, viewedState: "UNVIEWED" }],
+      [
+        { path: "src/main/item.ts", changeType: "MODIFIED", additions: 4, deletions: 1, viewedState: "UNVIEWED" },
+        { path: "src/test/itemTest.ts", changeType: "ADDED", additions: 3, deletions: 0, viewedState: "UNVIEWED" },
+      ],
       (file) => ({
         path: file.path,
-        name: "item.ts",
-        dir: "src/sub",
+        name: file.path.slice(file.path.lastIndexOf("/") + 1),
+        dir: file.path.slice(0, file.path.lastIndexOf("/")),
         changeType: file.changeType,
         additions: file.additions,
         deletions: file.deletions,
@@ -1370,12 +1390,12 @@ describe("sidebar webview runtime (node:vm)", () => {
               ciState: "NONE",
               reviewGlyph: null,
               reviewTone: null,
-              additions: 4,
+              additions: 7,
               deletions: 1,
               meta: "bob · opened today",
               tooltip: "Beta PR",
               expanded: true,
-              filesState: { status: "loaded", totalCount: 1, folders: expandedTree.folders, files: expandedTree.files },
+              filesState: { status: "loaded", totalCount: 2, folders: expandedTree.folders, files: expandedTree.files },
             },
           ],
         },
@@ -1407,20 +1427,25 @@ describe("sidebar webview runtime (node:vm)", () => {
     ]);
     expect(vm.setState).toHaveBeenLastCalledWith({
       expandedRepos: ["org/alpha"],
+      expandedFolders: [],
       collapsedFolders: [],
       searchQuery: "",
     });
 
-    // 4. Click second repo -> org/beta opens too; its already-expanded PR keeps internal subfolders expanded by default
+    // 4. Click second repo -> org/beta opens too; its already-expanded PR expands intermediate folder ("src") and keeps leaf package folders ("main", "test") collapsed
     repoRows()[1].click();
     expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["true", "true"]);
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_A", "PR_B"]);
     const folders = vm.mockDocument.treeRoot.querySelectorAll(".folder-row");
-    expect(folders).toHaveLength(1);
-    expect(folders[0].getAttribute("aria-expanded")).toBe("true");
-    expect(vm.mockDocument.treeRoot.querySelectorAll(".file-row")).toHaveLength(1);
+    expect(folders.map((el) => [el.getAttribute("data-folder-key"), el.getAttribute("aria-expanded")])).toEqual([
+      ["PR_B:src", "true"],
+      ["PR_B:src/main", "false"],
+      ["PR_B:src/test", "false"],
+    ]);
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".file-row")).toHaveLength(0);
     expect(vm.setState).toHaveBeenLastCalledWith({
       expandedRepos: ["org/alpha", "org/beta"],
+      expandedFolders: [],
       collapsedFolders: [],
       searchQuery: "",
     });
@@ -1430,6 +1455,7 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(repoRows().map((el) => el.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
     expect(vm.setState).toHaveBeenLastCalledWith({
       expandedRepos: ["org/beta"],
+      expandedFolders: [],
       collapsedFolders: [],
       searchQuery: "",
     });
@@ -1592,6 +1618,7 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row").map((el) => el.getAttribute("data-pr-id"))).toEqual(["PR_1", "PR_2"]);
     expect(vm.setState).toHaveBeenLastCalledWith({
       expandedRepos: ["org/alpha", "org/beta"],
+      expandedFolders: [],
       collapsedFolders: [],
       searchQuery: "",
     });
@@ -1609,6 +1636,7 @@ describe("sidebar webview runtime (node:vm)", () => {
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-row")).toHaveLength(0);
     expect(vm.setState).toHaveBeenLastCalledWith({
       expandedRepos: [],
+      expandedFolders: [],
       collapsedFolders: [],
       searchQuery: "",
     });
@@ -1657,5 +1685,227 @@ describe("sidebar webview runtime (node:vm)", () => {
     searchInput.input("Beta");
     vm.sendState({ signedIn: true, layout: "tree", groups: [] });
     expect(toggleAllBtn.disabled).toBe(true);
+  });
+
+  it("expands intermediate folders to packages by default, keeps folders with files collapsed, and supports single-folder and .pr-folder-toggle-btn expand/collapse all", () => {
+    const files: IPrFile[] = [
+      { path: "src/main/java/cn/hyrkg/iron/dungeon/command/DungeonCommand.java", changeType: "ADDED", additions: 42, deletions: 0, viewedState: "UNVIEWED" },
+      { path: "src/main/java/cn/hyrkg/iron/dungeon/compat/DungeonCompat.java", changeType: "MODIFIED", additions: 8, deletions: 2, viewedState: "UNVIEWED" },
+      { path: "src/main/java/cn/hyrkg/iron/dungeon/module/DungeonModule.java", changeType: "MODIFIED", additions: 15, deletions: 4, viewedState: "VIEWED" },
+      { path: "src/test/java/cn/hyrkg/iron/dungeon/command/DungeonCommandTest.java", changeType: "ADDED", additions: 30, deletions: 0, viewedState: "UNVIEWED" },
+      { path: "src/test/java/cn/hyrkg/iron/dungeon/module/DungeonModuleTest.java", changeType: "ADDED", additions: 25, deletions: 0, viewedState: "UNVIEWED" },
+      { path: "README.md", changeType: "MODIFIED", additions: 5, deletions: 1, viewedState: "UNVIEWED" },
+    ];
+    const toView = (file: IPrFile) => {
+      const slash = file.path.lastIndexOf("/");
+      return {
+        path: file.path,
+        name: file.path.slice(slash + 1),
+        dir: slash === -1 ? "" : file.path.slice(0, slash),
+        changeType: file.changeType,
+        additions: file.additions,
+        deletions: file.deletions,
+        viewed: file.viewedState === "VIEWED",
+        tooltip: file.path,
+      };
+    };
+    const tree = buildSidebarFileTree(files, toView);
+    const makeSnap = (overrides: { expanded?: boolean; layout?: "tree" | "flat"; filesState?: ISidebarSnapshot["groups"][0]["prs"][0]["filesState"] } = {}): ISidebarSnapshot => ({
+      signedIn: true,
+      layout: overrides.layout ?? "tree",
+      groups: [
+        {
+          repo: "hyrkg/iron-dungeon",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_1",
+              number: 7,
+              title: "feat: dungeon package refactor",
+              repo: "hyrkg/iron-dungeon",
+              author: "hyrkg",
+              isDraft: false,
+              ciState: "SUCCESS",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 125,
+              deletions: 7,
+              meta: "hyrkg · opened today",
+              tooltip: "feat: dungeon package refactor",
+              expanded: overrides.expanded ?? true,
+              filesState: overrides.filesState ?? {
+                status: "loaded",
+                totalCount: files.length,
+                folders: tree.folders,
+                files: tree.files,
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const vm = bootSidebarVm(makeSnap(), { expandedRepos: ["hyrkg/iron-dungeon"] });
+    const folderStates = () =>
+      vm.mockDocument.treeRoot.querySelectorAll(".folder-row").map((el) => [
+        el.getAttribute("data-folder-key"),
+        el.getAttribute("aria-expanded"),
+      ]);
+    const filePaths = () =>
+      vm.mockDocument.treeRoot.querySelectorAll(".file-row").map((el) => el.getAttribute("data-file-path"));
+    const folderToggleBtn = () =>
+      vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")[0];
+
+    // 1. Default: intermediate folders (files: []) expand to package folders; leaf package folders (files.length > 0) stay collapsed; root README.md visible
+    expect(folderStates()).toEqual([
+      ["PR_1:src", "true"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon", "true"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon/command", "false"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon/compat", "false"],
+      ["PR_1:src/main/java/cn/hyrkg/iron/dungeon/module", "false"],
+      ["PR_1:src/test/java/cn/hyrkg/iron/dungeon", "true"],
+      ["PR_1:src/test/java/cn/hyrkg/iron/dungeon/command", "false"],
+      ["PR_1:src/test/java/cn/hyrkg/iron/dungeon/module", "false"],
+    ]);
+    expect(filePaths()).toEqual(["README.md"]);
+
+    // .pr-folder-toggle-btn sits inside .pr-line-2 between .pr-meta and .pr-actions, initially in expand-all state
+    const line2 = vm.mockDocument.treeRoot.querySelectorAll(".pr-line-2")[0];
+    expect(line2.children[0].classList.contains("pr-meta")).toBe(true);
+    expect(line2.children[1]).toBe(folderToggleBtn());
+    expect(line2.children[2].classList.contains("pr-actions")).toBe(true);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(false);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("title")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("aria-pressed")).toBe("false");
+    expect(folderToggleBtn().getAttribute("data-icon")).toBe("expandAll");
+
+    // 2. Click leaf package folder "command" -> shows its Java file and writes only to expandedFolders; clicking again clears both sets
+    const mainCommandKey = "PR_1:src/main/java/cn/hyrkg/iron/dungeon/command";
+    vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[2].click();
+    expect(filePaths()).toEqual([
+      "src/main/java/cn/hyrkg/iron/dungeon/command/DungeonCommand.java",
+      "README.md",
+    ]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [mainCommandKey],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+    vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[2].click();
+    expect(filePaths()).toEqual(["README.md"]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // 3. Keyboard ArrowLeft / ArrowRight / Enter / Space on intermediate folder "src" and leaf folder
+    const srcRow = () => vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[0];
+    srcRow().focus();
+    vm.mockDocument.emitKeydown("ArrowLeft");
+    expect(folderStates()).toEqual([["PR_1:src", "false"]]);
+    expect(filePaths()).toEqual(["README.md"]);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: ["PR_1:src"],
+      searchQuery: "",
+    });
+
+    vm.mockDocument.emitKeydown("ArrowRight");
+    expect(folderStates()).toHaveLength(8);
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // Enter & Space toggle "src" cleanly as well
+    vm.mockDocument.emitKeydown("Enter");
+    expect(folderStates()).toEqual([["PR_1:src", "false"]]);
+    vm.mockDocument.emitKeydown(" ");
+    expect(folderStates()).toHaveLength(8);
+
+    // 4. .pr-folder-toggle-btn click 1 (Expand all) -> expands all 8 folders, shows all 6 files, activates collapse-all state, does NOT open PR details
+    vm.postMessage.mockClear();
+    folderToggleBtn().click();
+    expect(vm.postMessage).not.toHaveBeenCalled();
+    expect(folderStates().every(([, state]) => state === "true")).toBe(true);
+    expect(filePaths()).toEqual([
+      "src/main/java/cn/hyrkg/iron/dungeon/command/DungeonCommand.java",
+      "src/main/java/cn/hyrkg/iron/dungeon/compat/DungeonCompat.java",
+      "src/main/java/cn/hyrkg/iron/dungeon/module/DungeonModule.java",
+      "src/test/java/cn/hyrkg/iron/dungeon/command/DungeonCommandTest.java",
+      "src/test/java/cn/hyrkg/iron/dungeon/module/DungeonModuleTest.java",
+      "README.md",
+    ]);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(true);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Collapse all folders");
+    expect(folderToggleBtn().getAttribute("title")).toBe("Collapse all folders");
+    expect(folderToggleBtn().getAttribute("aria-pressed")).toBe("true");
+    expect(folderToggleBtn().getAttribute("data-icon")).toBe("collapseAll");
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon/command",
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon/compat",
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon/module",
+        "PR_1:src/test/java/cn/hyrkg/iron/dungeon/command",
+        "PR_1:src/test/java/cn/hyrkg/iron/dungeon/module",
+      ],
+      collapsedFolders: [],
+      searchQuery: "",
+    });
+
+    // 5. .pr-folder-toggle-btn click 2 (Collapse all) -> collapses every folder including intermediate folders, only root "src" + "README.md" visible
+    folderToggleBtn().click();
+    expect(vm.postMessage).not.toHaveBeenCalled();
+    expect(folderStates()).toEqual([["PR_1:src", "false"]]);
+    expect(filePaths()).toEqual(["README.md"]);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(false);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("title")).toBe("Expand all folders");
+    expect(folderToggleBtn().getAttribute("aria-pressed")).toBe("false");
+    expect(folderToggleBtn().getAttribute("data-icon")).toBe("expandAll");
+    expect(vm.setState).toHaveBeenLastCalledWith({
+      expandedRepos: ["hyrkg/iron-dungeon"],
+      expandedFolders: [],
+      collapsedFolders: [
+        "PR_1:src",
+        "PR_1:src/main/java/cn/hyrkg/iron/dungeon",
+        "PR_1:src/test/java/cn/hyrkg/iron/dungeon",
+      ],
+      searchQuery: "",
+    });
+
+    // 6. .pr-folder-toggle-btn click 3 (Expand all again) + collapsing one leaf folder reverts button to expand-all state
+    folderToggleBtn().click();
+    expect(folderStates().every(([, state]) => state === "true")).toBe(true);
+    expect(filePaths()).toHaveLength(6);
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(true);
+
+    vm.mockDocument.treeRoot.querySelectorAll(".folder-row")[2].click();
+    expect(folderToggleBtn().classList.contains("is-active")).toBe(false);
+    expect(folderToggleBtn().getAttribute("aria-label")).toBe("Expand all folders");
+
+    // 7. .pr-folder-toggle-btn is hidden when PR is collapsed, layout is flat, files are loading/error, or PR has no folders
+    vm.sendState(makeSnap({ expanded: false, filesState: { status: "idle" } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, layout: "flat", filesState: { status: "loaded", totalCount: files.length, folders: [], files: files.map(toView) } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, filesState: { status: "loading" } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, filesState: { status: "error", message: "boom" } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+
+    vm.sendState(makeSnap({ expanded: true, filesState: { status: "loaded", totalCount: 1, folders: [], files: [toView(files[files.length - 1])] } }));
+    expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
   });
 });

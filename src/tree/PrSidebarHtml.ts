@@ -29,6 +29,8 @@ export interface ISidebarClientStrings {
   unfavoriteRepo: string;
   expandAllRepos: string;
   collapseAllRepos: string;
+  expandAllFolders: string;
+  collapseAllFolders: string;
 }
 
 export interface ISidebarFileView {
@@ -663,7 +665,7 @@ html, body {
 .pr-line-2 {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 0;
   padding-left: 20px;
   width: 100%;
   min-width: 0;
@@ -673,6 +675,7 @@ html, body {
 .pr-meta {
   flex: 1 1 0;
   min-width: 0;
+  margin-right: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -680,9 +683,46 @@ html, body {
   color: var(--ghcc-muted);
 }
 
+.pr-folder-toggle-btn {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ghcc-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pr-folder-toggle-btn:hover {
+  background: var(--ghcc-hover-bg);
+  color: var(--ghcc-fg);
+}
+
+.pr-folder-toggle-btn.is-active,
+.pr-folder-toggle-btn.is-active:hover {
+  background: var(--ghcc-input-option-active-bg);
+  color: var(--ghcc-input-option-active-fg);
+}
+
+.pr-folder-toggle-btn:focus-visible {
+  outline: 1px solid var(--ghcc-focus);
+  outline-offset: -1px;
+}
+
+.pr-folder-toggle-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
 .pr-actions {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin-left: 0;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -696,6 +736,7 @@ html, body {
 .pr-row:hover .pr-actions,
 .pr-row:focus-within .pr-actions,
 .pr-row.is-focused .pr-actions {
+  margin-left: 4px;
   max-width: 68px;
   opacity: 1;
   pointer-events: auto;
@@ -961,6 +1002,7 @@ const SIDEBAR_SCRIPT = `
   var snapshot = cfg.initialSnapshot || { signedIn: false, layout: "tree", groups: [] };
   var persisted = (typeof vscode.getState === "function" && vscode.getState()) || {};
   var expandedRepos = new Set(Array.isArray(persisted.expandedRepos) ? persisted.expandedRepos : []);
+  var expandedFolders = new Set(Array.isArray(persisted.expandedFolders) ? persisted.expandedFolders : []);
   var collapsedFolders = new Set(Array.isArray(persisted.collapsedFolders) ? persisted.collapsedFolders : []);
   var searchQuery = typeof persisted.searchQuery === "string" ? persisted.searchQuery : "";
   var searchBar = document.getElementById("search-bar");
@@ -973,6 +1015,7 @@ const SIDEBAR_SCRIPT = `
   var selectedRowId = null;
   var copiedPrTimers = Object.create(null);
   var copyButtons = Object.create(null);
+  var foldersByKey = Object.create(null);
   var MAX_DEPTH = ${MAX_INDENT_DEPTH};
   var SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1066,6 +1109,7 @@ const SIDEBAR_SCRIPT = `
     if (typeof vscode.setState === "function") {
       vscode.setState({
         expandedRepos: Array.from(expandedRepos),
+        expandedFolders: Array.from(expandedFolders),
         collapsedFolders: Array.from(collapsedFolders),
         searchQuery: searchQuery,
       });
@@ -1272,12 +1316,74 @@ const SIDEBAR_SCRIPT = `
     return row;
   }
 
+  function isFolderDefaultExpanded(folder) {
+    return !folder || !folder.files || folder.files.length === 0;
+  }
+
+  function isFolderExpanded(folderKey, folder) {
+    if (expandedFolders.has(folderKey)) {
+      return true;
+    }
+    if (collapsedFolders.has(folderKey)) {
+      return false;
+    }
+    return isFolderDefaultExpanded(folder);
+  }
+
+  function setFolderExpanded(folderKey, folder, nextExpanded) {
+    var defaultExpanded = isFolderDefaultExpanded(folder);
+    if (nextExpanded === defaultExpanded) {
+      expandedFolders.delete(folderKey);
+      collapsedFolders.delete(folderKey);
+    } else if (nextExpanded) {
+      collapsedFolders.delete(folderKey);
+      expandedFolders.add(folderKey);
+    } else {
+      expandedFolders.delete(folderKey);
+      collapsedFolders.add(folderKey);
+    }
+  }
+
+  function collectFoldersRecursive(folders, out) {
+    for (var i = 0; i < folders.length; i++) {
+      var folder = folders[i];
+      out.push(folder);
+      if (folder.folders && folder.folders.length > 0) {
+        collectFoldersRecursive(folder.folders, out);
+      }
+    }
+    return out;
+  }
+
+  function areAllPrFoldersExpanded(prId, folders) {
+    var all = collectFoldersRecursive(folders, []);
+    if (all.length === 0) {
+      return false;
+    }
+    for (var i = 0; i < all.length; i++) {
+      var key = prId + ":" + all[i].path;
+      if (!isFolderExpanded(key, all[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function setAllPrFoldersExpanded(prId, folders, nextExpanded) {
+    var all = collectFoldersRecursive(folders, []);
+    for (var i = 0; i < all.length; i++) {
+      var key = prId + ":" + all[i].path;
+      setFolderExpanded(key, all[i], nextExpanded);
+    }
+  }
+
   function renderFolderItems(fragment, pr, folders, files, depth, parentRowId, showDir) {
     for (var i = 0; i < folders.length; i++) {
       var folder = folders[i];
       var folderKey = pr.id + ":" + folder.path;
       var folderRowId = "folder:" + folderKey;
-      var isExpanded = !collapsedFolders.has(folderKey);
+      foldersByKey[folderKey] = folder;
+      var isExpanded = isFolderExpanded(folderKey, folder);
 
       var row = document.createElement("div");
       row.className = "row folder-row " + depthClass(depth);
@@ -1302,18 +1408,14 @@ const SIDEBAR_SCRIPT = `
 
       row.appendChild(main);
 
-      (function (key, id) {
+      (function (key, id, folderObj, currentlyExpanded) {
         row.addEventListener("click", function () {
-          if (collapsedFolders.has(key)) {
-            collapsedFolders.delete(key);
-          } else {
-            collapsedFolders.add(key);
-          }
+          setFolderExpanded(key, folderObj, !currentlyExpanded);
           persistUiState();
           focusedRowId = id;
           render(true);
         });
-      })(folderKey, folderRowId);
+      })(folderKey, folderRowId, folder, isExpanded);
 
       fragment.appendChild(row);
 
@@ -1523,6 +1625,35 @@ const SIDEBAR_SCRIPT = `
     actions.appendChild(openExtBtn);
 
     line2.appendChild(metaEl);
+    if (
+      pr.expanded &&
+      snapshot.layout === "tree" &&
+      pr.filesState.status === "loaded" &&
+      pr.filesState.folders.length > 0
+    ) {
+      var allFoldersExpanded = areAllPrFoldersExpanded(pr.id, pr.filesState.folders);
+      var folderToggleLabel = allFoldersExpanded
+        ? (strings.collapseAllFolders || "Collapse all folders")
+        : (strings.expandAllFolders || "Expand all folders");
+      var folderToggleIcon = allFoldersExpanded ? "collapseAll" : "expandAll";
+      var folderToggleBtn = document.createElement("button");
+      folderToggleBtn.type = "button";
+      folderToggleBtn.className = allFoldersExpanded ? "pr-folder-toggle-btn is-active" : "pr-folder-toggle-btn";
+      folderToggleBtn.tabIndex = -1;
+      folderToggleBtn.setAttribute("aria-label", folderToggleLabel);
+      folderToggleBtn.setAttribute("title", folderToggleLabel);
+      folderToggleBtn.setAttribute("aria-pressed", allFoldersExpanded ? "true" : "false");
+      folderToggleBtn.setAttribute("data-icon", folderToggleIcon);
+      folderToggleBtn.appendChild(createSvg(folderToggleIcon));
+      folderToggleBtn.addEventListener("click", function (event) {
+        event.stopPropagation();
+        setAllPrFoldersExpanded(pr.id, pr.filesState.folders, !allFoldersExpanded);
+        persistUiState();
+        focusedRowId = prRowId;
+        render(false);
+      });
+      line2.appendChild(folderToggleBtn);
+    }
     line2.appendChild(actions);
 
     row.appendChild(line1);
@@ -1698,6 +1829,7 @@ const SIDEBAR_SCRIPT = `
   function render(restoreFocus) {
     if (!treeRoot) { return; }
     copyButtons = Object.create(null);
+    foldersByKey = Object.create(null);
 
     var prevActive = document.activeElement;
     var hadFocusInList = Boolean(prevActive && prevActive.getAttribute && prevActive.getAttribute("data-row-id"));
@@ -1990,6 +2122,7 @@ const SIDEBAR_SCRIPT = `
         if (!expanded && repo) {
           expandedRepos.add(repo);
           persistUiState();
+          focusedRowId = rowId;
           render(true);
         } else if (currentIndex + 1 < rows.length) {
           setActiveRow(rows[currentIndex + 1].getAttribute("data-row-id"), true);
@@ -2005,8 +2138,9 @@ const SIDEBAR_SCRIPT = `
       } else if (kind === "folder") {
         var folderKey = current.getAttribute("data-folder-key");
         if (!expanded && folderKey) {
-          collapsedFolders.delete(folderKey);
+          setFolderExpanded(folderKey, foldersByKey[folderKey], true);
           persistUiState();
+          focusedRowId = rowId;
           render(true);
         } else if (currentIndex + 1 < rows.length) {
           setActiveRow(rows[currentIndex + 1].getAttribute("data-row-id"), true);
@@ -2022,6 +2156,7 @@ const SIDEBAR_SCRIPT = `
         if (rKey && !isSearching) {
           expandedRepos.delete(rKey);
           persistUiState();
+          focusedRowId = rowId;
           render(true);
         }
         return;
@@ -2037,8 +2172,9 @@ const SIDEBAR_SCRIPT = `
       if (kind === "folder" && isExpanded) {
         var fKey = current.getAttribute("data-folder-key");
         if (fKey) {
-          collapsedFolders.add(fKey);
+          setFolderExpanded(fKey, foldersByKey[fKey], false);
           persistUiState();
+          focusedRowId = rowId;
           render(true);
         }
         return;
@@ -2074,13 +2210,16 @@ const SIDEBAR_SCRIPT = `
         if (toggleRepo && !isSearching) {
           if (expandedRepos.has(toggleRepo)) { expandedRepos.delete(toggleRepo); } else { expandedRepos.add(toggleRepo); }
           persistUiState();
+          focusedRowId = rowId;
           render(true);
         }
       } else if (kind === "folder") {
         var toggleFolder = current.getAttribute("data-folder-key");
         if (toggleFolder) {
-          if (collapsedFolders.has(toggleFolder)) { collapsedFolders.delete(toggleFolder); } else { collapsedFolders.add(toggleFolder); }
+          var currentlyExpanded = current.getAttribute("aria-expanded") === "true";
+          setFolderExpanded(toggleFolder, foldersByKey[toggleFolder], !currentlyExpanded);
           persistUiState();
+          focusedRowId = rowId;
           render(true);
         }
       }

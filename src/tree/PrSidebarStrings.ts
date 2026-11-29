@@ -70,6 +70,8 @@ export function createSidebarStrings(viewKind: SidebarViewKind): ISidebarStrings
       unfavoriteRepo: vscode.l10n.t("Unfavorite repository"),
       expandAllRepos: vscode.l10n.t("Expand all repositories"),
       collapseAllRepos: vscode.l10n.t("Collapse all repositories"),
+      expandAllFolders: vscode.l10n.t("Expand all folders"),
+      collapseAllFolders: vscode.l10n.t("Collapse all folders"),
     },
     ciStates: {
       SUCCESS: vscode.l10n.t("SUCCESS"),

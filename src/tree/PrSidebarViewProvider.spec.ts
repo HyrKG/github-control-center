@@ -214,6 +214,8 @@ describe("PrSidebarViewProvider", () => {
     expect(reviewedView.webview.html).toContain("暂无已批准的拉取请求");
     expect(reviewedView.webview.html).toContain("展开全部仓库");
     expect(reviewedView.webview.html).toContain("折叠全部仓库");
+    expect(reviewedView.webview.html).toContain("展开全部文件夹");
+    expect(reviewedView.webview.html).toContain("折叠全部文件夹");
 
     const mineView = createMockWebviewView();
     const mineProvider = new PrSidebarViewProvider("mine", actions);
