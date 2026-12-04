@@ -1,11 +1,9 @@
 import * as vscode from "vscode";
 import { toErrorMessage } from "../core/errors";
 import type { IEditFileEntry } from "./EditDraftStore";
-import { EDIT_URI_SCHEME } from "./editUri";
 import { commitFilesToPrBranch, fetchPrEditHead, PrEditConflictError, type IPrEditHead } from "./githubEditApi";
-import { fromEditUri } from "./PrEditFileSystem";
+import { findDirtyDraftDocs, type PrEditBaseContentProvider, type PrEditFileSystem } from "./PrEditFileSystem";
 import type { EditDraftStore } from "./EditDraftStore";
-import type { PrEditBaseContentProvider, PrEditFileSystem } from "./PrEditFileSystem";
 
 export interface ICommitWorkflowDeps {
   store: EditDraftStore;
@@ -27,20 +25,6 @@ export function warnClosedPr(head: Pick<IPrEditHead, "number" | "state">, keepDr
       : vscode.l10n.t("PR #{0} is already {1}.", head.number, stateText),
   );
   return false;
-}
-
-async function saveOpenDraftDocuments(prId: string): Promise<void> {
-  for (const doc of vscode.workspace.textDocuments ?? []) {
-    if (doc.uri.scheme === EDIT_URI_SCHEME && doc.isDirty) {
-      try {
-        if (fromEditUri(doc.uri).prId === prId) {
-          await doc.save();
-        }
-      } catch {
-        // ignore malformed editor URIs
-      }
-    }
-  }
 }
 
 async function pickFilesToCommit(prNumber: number, dirtyFiles: IEditFileEntry[]): Promise<IEditFileEntry[] | undefined> {
@@ -85,7 +69,9 @@ async function promptCommitMessage(prNumber: number, files: readonly IEditFileEn
 
 export async function runCommitWorkflow(deps: ICommitWorkflowDeps, prId: string, prNumber: number): Promise<void> {
   try {
-    await saveOpenDraftDocuments(prId);
+    for (const doc of findDirtyDraftDocs(prId)) {
+      await doc.save();
+    }
     const dirtyFiles = deps.store.getDirtyFiles(prId);
     if (!dirtyFiles.length) {
       void vscode.window.showInformationMessage(vscode.l10n.t("No pending edits to commit."));
@@ -108,19 +94,17 @@ export async function runCommitWorkflow(deps: ICommitWorkflowDeps, prId: string,
       if (selectedFiles.some((file) => file.baseHeadOid !== liveHead.headRefOid)) {
         throw new PrEditConflictError(liveHead.headRefName);
       }
+      const committedBytesByPath = new Map<string, Uint8Array>(
+        selectedFiles.map((file) => [file.path, Uint8Array.from(deps.store.getCurrentBytes(file))]),
+      );
       const result = await commitFilesToPrBranch(token, {
         ...liveHead,
         baseHeadOid: liveHead.headRefOid,
         message,
-        files: selectedFiles.map((file) => ({ path: file.path, content: deps.store.getCurrentBytes(file) })),
+        files: [...committedBytesByPath.entries()].map(([path, content]) => ({ path, content })),
       });
-      const updated = deps.store.markCommitted(
-        prId,
-        new Set(selectedFiles.map((file) => file.path)),
-        liveHead.headRefOid,
-        result.commitSha,
-      );
-      deps.fileSystem.notifyChanged(updated);
+      const updated = deps.store.markCommitted(prId, committedBytesByPath, liveHead.headRefOid, result.commitSha);
+      deps.fileSystem.notifyChanged(updated.filter((entry) => entry.draftBytes === undefined));
       deps.baseContentProvider.notifyChanged(updated);
       deps.onDraftsChanged();
       deps.onPrCommitted(prId, result.commitSha);

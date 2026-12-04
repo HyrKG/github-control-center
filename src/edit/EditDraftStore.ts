@@ -27,6 +27,11 @@ export interface ISeedBaselineInput {
   isExtraFile?: boolean;
 }
 
+interface ICommittedHeadState {
+  headOid: string;
+  supersededOids: Set<string>;
+}
+
 function bytesEqual(first: Uint8Array, second: Uint8Array): boolean {
   if (first.byteLength !== second.byteLength) {
     return false;
@@ -46,6 +51,7 @@ function nextMtime(prev?: number): number {
 
 export class EditDraftStore {
   private readonly entries = new Map<string, IEditFileEntry>();
+  private readonly committedHeads = new Map<string, ICommittedHeadState>();
 
   getEntry(prId: string, path: string): IEditFileEntry | undefined {
     try {
@@ -59,15 +65,34 @@ export class EditDraftStore {
     return entry.draftBytes ?? entry.originalBytes;
   }
 
+  resolveHeadOid(prId: string, candidateHeadOid: string): string {
+    const state = this.committedHeads.get(prId);
+    if (!state) {
+      return candidateHeadOid;
+    }
+    if (state.supersededOids.has(candidateHeadOid)) {
+      return state.headOid;
+    }
+    if (candidateHeadOid !== state.headOid) {
+      this.committedHeads.delete(prId);
+    }
+    return candidateHeadOid;
+  }
+
   seedBaseline(input: ISeedBaselineInput): IEditFileEntry {
     const normalizedPath = normalizeEditPath(input.path);
     const key = editFileKey(input.prId, normalizedPath);
     const existing = this.entries.get(key);
-    if (existing?.draftBytes !== undefined) {
-      existing.headRepo = input.headRepo;
-      existing.headRefName = input.headRefName;
-      existing.isExtraFile = existing.isExtraFile && Boolean(input.isExtraFile);
-      return existing;
+    if (existing) {
+      if (existing.draftBytes !== undefined) {
+        existing.headRepo = input.headRepo;
+        existing.headRefName = input.headRefName;
+        existing.isExtraFile = existing.isExtraFile && Boolean(input.isExtraFile);
+        return existing;
+      }
+      if (this.committedHeads.get(input.prId)?.supersededOids.has(input.baseHeadOid)) {
+        return existing;
+      }
     }
     const now = Date.now();
     const entry: IEditFileEntry = {
@@ -122,21 +147,38 @@ export class EditDraftStore {
 
   markCommitted(
     prId: string,
-    committedPaths: ReadonlySet<string>,
+    committedContents: ReadonlyMap<string, Uint8Array>,
     previousHeadOid: string,
     newHeadOid: string,
   ): IEditFileEntry[] {
+    const prevState = this.committedHeads.get(prId);
+    const supersededOids = new Set(prevState?.supersededOids);
+    if (prevState && prevState.headOid !== newHeadOid) {
+      supersededOids.add(prevState.headOid);
+    }
+    if (previousHeadOid !== newHeadOid) {
+      supersededOids.add(previousHeadOid);
+    }
+    supersededOids.delete(newHeadOid);
+    this.committedHeads.set(prId, { headOid: newHeadOid, supersededOids });
+
     const updated: IEditFileEntry[] = [];
     for (const entry of this.entries.values()) {
       if (entry.prId !== prId) {
         continue;
       }
-      if (committedPaths.has(entry.path) && entry.draftBytes !== undefined) {
-        entry.originalBytes = entry.draftBytes;
-        entry.draftBytes = undefined;
+      const committed = committedContents.get(entry.path);
+      if (committed !== undefined) {
+        const current = this.getCurrentBytes(entry);
+        entry.originalBytes = Uint8Array.from(committed);
         entry.baseHeadOid = newHeadOid;
         entry.isExtraFile = false;
-        entry.mtime = nextMtime(entry.mtime);
+        if (bytesEqual(current, committed)) {
+          entry.draftBytes = undefined;
+          entry.mtime = nextMtime(entry.mtime);
+        } else {
+          entry.draftBytes = Uint8Array.from(current);
+        }
         updated.push(entry);
       } else if (entry.baseHeadOid === previousHeadOid) {
         entry.baseHeadOid = newHeadOid;
@@ -165,16 +207,6 @@ export class EditDraftStore {
     return paths;
   }
 
-  getDirtyCount(prId: string): number {
-    let count = 0;
-    for (const entry of this.entries.values()) {
-      if (entry.prId === prId && entry.draftBytes !== undefined) {
-        count += 1;
-      }
-    }
-    return count;
-  }
-
   hasDirtyFile(prId: string, path: string): boolean {
     return this.getEntry(prId, path)?.draftBytes !== undefined;
   }
@@ -182,6 +214,7 @@ export class EditDraftStore {
   clear(): IEditFileEntry[] {
     const removed = [...this.entries.values()];
     this.entries.clear();
+    this.committedHeads.clear();
     return removed;
   }
 }

@@ -1,20 +1,29 @@
 import * as vscode from "vscode";
 import { toErrorMessage } from "../core/errors";
 import type { IPrFilePatch, IPullRequest } from "../core/types";
-import { FileTooLargeError, type IFileBytes } from "../github/github";
+import { FileTooLargeError } from "../github/github";
 import { fromPrUri } from "../review/PrContentProvider";
 import { PR_URI_SCHEME } from "../review/prUri";
 import { imageMimeType } from "../review/PrImagePreview";
 import type { IFileNode } from "../tree/PrSidebarViewProvider";
 import type { EditDraftStore } from "./EditDraftStore";
 import { EDIT_URI_SCHEME } from "./editUri";
-import { fetchPrEditHead, fetchRepoFileTree, type IPrEditHead } from "./githubEditApi";
+import {
+  fetchEditableFile,
+  fetchPrEditHead,
+  fetchRepoFileTree,
+  PrEditSymlinkError,
+  type IPrEditHead,
+} from "./githubEditApi";
 import { runCommitWorkflow, warnClosedPr } from "./prCommitFlow";
 import {
+  closeAllEditTabs,
+  findDirtyDraftDocs,
   fromEditUri,
   isBinaryContent,
   isBinaryOrImagePath,
   MAX_EDIT_FILE_BYTES,
+  revertDirtyDraftDocs,
   type PrEditBaseContentProvider,
   type PrEditFileSystem,
   toEditBaseUri,
@@ -26,7 +35,6 @@ export interface IPrEditControllerDeps {
   fileSystem: PrEditFileSystem;
   baseContentProvider: PrEditBaseContentProvider;
   requireToken(): Promise<string>;
-  fetchFileBytes(token: string, repo: string, path: string, ref: string): Promise<IFileBytes>;
   findPr(prId: string): IPullRequest | undefined;
   findFileNode(prId: string, filePath: string): IFileNode | undefined;
   findPatch(key: { id: string; repo: string; number: number; headRefOid: string }, path: string): Promise<IPrFilePatch | undefined>;
@@ -35,6 +43,10 @@ export interface IPrEditControllerDeps {
 }
 
 type PrLike = Pick<IPullRequest, "id" | "number" | "repo" | "headRepo" | "headRefName" | "headRefOid">;
+
+export function asUri(target: unknown): vscode.Uri | undefined {
+  return target && typeof target === "object" && "scheme" in target ? (target as vscode.Uri) : undefined;
+}
 
 export class PrEditController {
   private readonly inFlightPrIds = new Set<string>();
@@ -138,34 +150,41 @@ export class PrEditController {
     if (!resolved) {
       return;
     }
-    if (!this.deps.store.hasDirtyFile(resolved.prId, resolved.path)) {
+    const hasDirtyDoc = findDirtyDraftDocs(resolved.prId, resolved.path).length > 0;
+    if (!this.deps.store.hasDirtyFile(resolved.prId, resolved.path) && !hasDirtyDoc) {
       void vscode.window.showInformationMessage(vscode.l10n.t("No uncommitted draft changes for \"{0}\".", resolved.path));
       return;
     }
     const discard = vscode.l10n.t("Discard");
     const choice = await vscode.window.showWarningMessage(vscode.l10n.t("Discard uncommitted changes to \"{0}\"?", resolved.path), { modal: true }, discard);
-    const reverted = choice === discard ? this.deps.store.discardFile(resolved.prId, resolved.path) : undefined;
-    if (!reverted) {
+    if (choice !== discard) {
       return;
     }
-    this.deps.fileSystem.notifyChanged([reverted]);
+    const reverted = this.deps.store.discardFile(resolved.prId, resolved.path);
+    if (reverted) {
+      this.deps.fileSystem.notifyChanged([reverted]);
+    }
+    await revertDirtyDraftDocs(resolved.prId, resolved.path);
     this.deps.onDraftsChanged();
   }
 
   async discardPr(target: IPullRequest | { id: string; repo: string; number: number }): Promise<void> {
     const dirtyFiles = this.deps.store.getDirtyFiles(target.id);
-    if (!dirtyFiles.length) {
+    const dirtyDocs = findDirtyDraftDocs(target.id);
+    const dirtyCount = new Set([...dirtyFiles.map((file) => file.path), ...dirtyDocs.map((doc) => fromEditUri(doc.uri).path)]).size;
+    if (!dirtyCount) {
       void vscode.window.showInformationMessage(vscode.l10n.t("No pending edits to discard."));
       return;
     }
     const discardAll = vscode.l10n.t("Discard All");
-    const prompt = dirtyFiles.length === 1
+    const prompt = dirtyCount === 1
       ? vscode.l10n.t("Discard 1 uncommitted file edit on PR #{0}?", target.number)
-      : vscode.l10n.t("Discard {0} uncommitted file edits on PR #{1}?", dirtyFiles.length, target.number);
+      : vscode.l10n.t("Discard {0} uncommitted file edits on PR #{1}?", dirtyCount, target.number);
     if ((await vscode.window.showWarningMessage(prompt, { modal: true }, discardAll)) !== discardAll) {
       return;
     }
     this.deps.fileSystem.notifyChanged(this.deps.store.discardPr(target.id));
+    await revertDirtyDraftDocs(target.id);
     this.deps.onDraftsChanged();
   }
 
@@ -185,6 +204,7 @@ export class PrEditController {
   clear(): void {
     this.deps.fileSystem.notifyDeleted(this.deps.store.clear());
     this.deps.onDraftsChanged();
+    void closeAllEditTabs();
   }
 
   private async openEditablePath(pr: PrLike, path: string, liveHead: IPrEditHead | undefined, isExtraFile: boolean): Promise<void> {
@@ -195,13 +215,13 @@ export class PrEditController {
     try {
       const targetHeadRepo = liveHead?.headRepo ?? pr.headRepo ?? pr.repo;
       const targetHeadRefName = liveHead?.headRefName ?? pr.headRefName;
-      const targetHeadOid = liveHead?.headRefOid ?? pr.headRefOid;
+      const targetHeadOid = liveHead?.headRefOid ?? this.deps.store.resolveHeadOid(pr.id, pr.headRefOid);
       const existing = this.deps.store.getEntry(pr.id, path);
       if (existing && (existing.draftBytes !== undefined || existing.baseHeadOid === targetHeadOid)) {
         await vscode.window.showTextDocument(toEditUri(existing), { preview: false });
         return;
       }
-      const file = await this.deps.fetchFileBytes(await this.deps.requireToken(), targetHeadRepo, path, targetHeadOid);
+      const file = await fetchEditableFile(await this.deps.requireToken(), targetHeadRepo, path, targetHeadOid, MAX_EDIT_FILE_BYTES);
       if (file.bytes.byteLength > MAX_EDIT_FILE_BYTES) {
         void vscode.window.showWarningMessage(vscode.l10n.t("File \"{0}\" exceeds the 2 MB inline edit limit.", path));
         return;
@@ -222,14 +242,16 @@ export class PrEditController {
     } catch (error) {
       if (error instanceof FileTooLargeError) {
         void vscode.window.showWarningMessage(vscode.l10n.t("File \"{0}\" exceeds the 2 MB inline edit limit.", path));
+      } else if (error instanceof PrEditSymlinkError) {
+        void vscode.window.showWarningMessage(toErrorMessage(error));
       } else {
         void vscode.window.showErrorMessage(vscode.l10n.t("Failed to open \"{0}\" for editing: {1}", path, toErrorMessage(error)));
       }
     }
   }
 
-  private resolveEditUri(target?: vscode.Uri): vscode.Uri | undefined {
-    const candidate = target ?? vscode.window.activeTextEditor?.document.uri;
+  private resolveEditUri(target?: unknown): vscode.Uri | undefined {
+    const candidate = asUri(target) ?? vscode.window.activeTextEditor?.document.uri;
     return candidate?.scheme === EDIT_URI_SCHEME ? candidate : undefined;
   }
 
@@ -237,7 +259,7 @@ export class PrEditController {
     if (target && "prId" in target && "path" in target) {
       return { prId: target.prId, path: target.path };
     }
-    const uri = this.resolveEditUri(target && "scheme" in target ? target : undefined);
+    const uri = this.resolveEditUri(target);
     if (!uri) {
       return undefined;
     }
@@ -249,18 +271,11 @@ export class PrEditController {
     if (target && "id" in target && "number" in target) {
       return { prId: target.id, prNumber: target.number };
     }
-    const uri = target && "scheme" in target ? target : vscode.window.activeTextEditor?.document.uri;
-    if (!uri) {
+    const uri = asUri(target) ?? vscode.window.activeTextEditor?.document.uri;
+    if (!uri || (uri.scheme !== EDIT_URI_SCHEME && uri.scheme !== PR_URI_SCHEME)) {
       return undefined;
     }
-    if (uri.scheme === EDIT_URI_SCHEME) {
-      const ref = fromEditUri(uri);
-      return { prId: ref.prId, prNumber: ref.prNumber };
-    }
-    if (uri.scheme === PR_URI_SCHEME) {
-      const ref = fromPrUri(uri);
-      return { prId: ref.prId, prNumber: ref.prNumber };
-    }
-    return undefined;
+    const ref = uri.scheme === EDIT_URI_SCHEME ? fromEditUri(uri) : fromPrUri(uri);
+    return { prId: ref.prId, prNumber: ref.prNumber };
   }
 }

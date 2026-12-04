@@ -978,7 +978,7 @@ html, body {
 
 .file-draft-pill {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin-left: 8px;
   padding: 1px 5px;
   border-radius: 999px;
   border: 1px solid var(--ghcc-draft-border);
@@ -1558,6 +1558,7 @@ const SIDEBAR_SCRIPT = `
       prId: pr.id,
       filePath: draft.path,
       ghccHasDraft: true,
+      ghccExtraDraft: true,
       preventDefaultContextMenuItems: true,
     }));
 

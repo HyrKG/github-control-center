@@ -43,7 +43,7 @@ import { PR_URI_SCHEME } from "./review/prUri";
 import { ReviewDecisionTracker } from "./poll/ReviewDecisionTracker";
 import { EditDraftStore } from "./edit/EditDraftStore";
 import { EDIT_BASE_URI_SCHEME, EDIT_URI_SCHEME } from "./edit/editUri";
-import { PrEditController } from "./edit/PrEditController";
+import { asUri, PrEditController } from "./edit/PrEditController";
 import { PrEditBaseContentProvider, PrEditFileSystem } from "./edit/PrEditFileSystem";
 import { MAX_IMAGE_BYTES, type IPrFile, type IPrFilePatch, type IPullRequest } from "./core/types";
 
@@ -181,7 +181,6 @@ export function activate(context: vscode.ExtensionContext): void {
     fileSystem: editFileSystem,
     baseContentProvider: editBaseProvider,
     requireToken,
-    fetchFileBytes: (token, repo, path, ref) => loadFileBytes(token, repo, path, ref),
     findPr: (prId) => findPrById(prId),
     findFileNode: (prId, filePath) => findFileNodeById(prId, filePath),
     findPatch,
@@ -1040,12 +1039,7 @@ export function activate(context: vscode.ExtensionContext): void {
     editFileSystem,
     editBaseProvider,
     vscode.commands.registerCommand("githubControlCenter.edit.openFile", (target: unknown) => {
-      const uri =
-        target && typeof target === "object" && "scheme" in target
-          ? (target as vscode.Uri)
-          : target === undefined
-            ? vscode.window.activeTextEditor?.document.uri
-            : undefined;
+      const uri = asUri(target) ?? (target === undefined ? vscode.window.activeTextEditor?.document.uri : undefined);
       if (uri?.scheme === PR_URI_SCHEME) {
         return editController.openFromPrUri(uri);
       }
@@ -1064,37 +1058,27 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("githubControlCenter.edit.openRepoFile", (target: unknown) => {
       const pr = resolvePrTarget(target);
-      if (pr) {
-        return editController.openRepoFile(pr);
-      }
-      return undefined;
+      return pr ? editController.openRepoFile(pr) : undefined;
     }),
-    vscode.commands.registerCommand("githubControlCenter.edit.commitPr", (target: unknown) => {
-      if (target && typeof target === "object" && "scheme" in target) {
-        return editController.commitPr(target as vscode.Uri);
-      }
-      return editController.commitPr(resolvePrTarget(target));
-    }),
-    vscode.commands.registerCommand("githubControlCenter.edit.viewDiff", (target: unknown) => {
-      const uri = target && typeof target === "object" && "scheme" in target ? (target as vscode.Uri) : undefined;
-      return editController.viewCurrentDiff(uri);
-    }),
+    vscode.commands.registerCommand("githubControlCenter.edit.commitPr", (target: unknown) =>
+      editController.commitPr(asUri(target) ?? resolvePrTarget(target)),
+    ),
+    vscode.commands.registerCommand("githubControlCenter.edit.viewDiff", (target: unknown) =>
+      editController.viewCurrentDiff(asUri(target)),
+    ),
     vscode.commands.registerCommand("githubControlCenter.edit.discardFile", (target: unknown) => {
-      if (target && typeof target === "object" && "scheme" in target) {
-        return editController.discardFile(target as vscode.Uri);
+      const uri = asUri(target);
+      if (uri) {
+        return editController.discardFile(uri);
       }
       const ctx = target && typeof target === "object" ? (target as IWebviewContextTarget) : undefined;
-      if (typeof ctx?.prId === "string" && typeof ctx?.filePath === "string") {
-        return editController.discardFile({ prId: ctx.prId, path: ctx.filePath });
-      }
-      return editController.discardFile(undefined);
+      return editController.discardFile(
+        typeof ctx?.prId === "string" && typeof ctx?.filePath === "string" ? { prId: ctx.prId, path: ctx.filePath } : undefined,
+      );
     }),
     vscode.commands.registerCommand("githubControlCenter.edit.discardPr", (target: unknown) => {
       const pr = resolvePrTarget(target);
-      if (pr) {
-        return editController.discardPr(pr);
-      }
-      return undefined;
+      return pr ? editController.discardPr(pr) : undefined;
     }),
     vscode.commands.registerCommand("githubControlCenter.openFileDiff", (target: unknown) => {
       const node = resolveFileNodeTarget(target);

@@ -68,6 +68,8 @@ const host = vi.hoisted(() => {
   let contentProvider: vscode.TextDocumentContentProvider | undefined;
   let fileSystemProvider: vscode.FileSystemProvider | undefined;
   const textDocuments: Array<{ uri: vscode.Uri; isDirty: boolean; save: () => Promise<boolean> }> = [];
+  const tabGroupsAll: Array<{ tabs: Array<{ input: unknown }> }> = [];
+  const tabGroupsClose = vi.fn(async () => true);
   let activeTextEditor: { document: { uri: vscode.Uri } } | undefined;
 
   return {
@@ -84,6 +86,8 @@ const host = vi.hoisted(() => {
     clipboardWriteText,
     external: vi.fn(),
     textDocuments,
+    tabGroupsAll,
+    tabGroupsClose,
     getActiveTextEditor: () => activeTextEditor,
     setActiveTextEditor: (editor: { document: { uri: vscode.Uri } } | undefined) => {
       activeTextEditor = editor;
@@ -150,6 +154,12 @@ const host = vi.hoisted(() => {
       state: { focused: false },
       get activeTextEditor() {
         return activeTextEditor;
+      },
+      tabGroups: {
+        get all() {
+          return tabGroupsAll;
+        },
+        close: tabGroupsClose,
       },
       createOutputChannel: () => ({ ...subscription, appendLine: vi.fn((line: string) => outputLines.push(line)) }),
       createStatusBarItem: () => statusBar,
@@ -285,6 +295,8 @@ describe("localized extension actions", () => {
     vi.clearAllMocks();
     host.webviewPanels.length = 0;
     host.outputLines.length = 0;
+    host.textDocuments.length = 0;
+    host.tabGroupsAll.length = 0;
     host.window.state.focused = false;
     host.globalStateStore.clear();
     host.configStore.clear();
@@ -984,7 +996,7 @@ describe("localized extension actions", () => {
     vi.mocked(github.fetchPrFiles).mockResolvedValueOnce([
       { path: "src/app.ts", changeType: "MODIFIED", additions: 2, deletions: 1, viewedState: "UNVIEWED" },
     ]);
-    vi.mocked(github.fetchFileBytes).mockResolvedValueOnce({
+    vi.spyOn(githubEditApi, "fetchEditableFile").mockResolvedValueOnce({
       bytes: new TextEncoder().encode("old line"),
       contentType: "text/plain",
     });
@@ -1057,10 +1069,13 @@ describe("localized extension actions", () => {
       expect(clearedStateCall?.snapshot.groups[0].prs[0].draftCount).toBeUndefined();
     });
 
-    // Another draft is cleared automatically when GitHub session changes
+    // Another draft is cleared and open ghcc-edit tabs are closed automatically when GitHub session changes
+    const staleEditTab = { input: { uri: editUri } };
+    host.tabGroupsAll.push({ tabs: [staleEditTab] });
     await fsProvider.writeFile(editUri, new TextEncoder().encode("unsaved draft"), { create: true, overwrite: true });
     host.emitSessionsChange("github");
     expect(() => fsProvider.stat(editUri)).toThrow(vscode.FileSystemError);
+    expect(host.tabGroupsClose).toHaveBeenCalledExactlyOnceWith([staleEditTab], true);
   });
 });
 

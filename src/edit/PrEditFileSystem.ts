@@ -60,6 +60,58 @@ export function isBinaryContent(bytes: Uint8Array): boolean {
   }
 }
 
+export function findDirtyDraftDocs(prId?: string, path?: string): vscode.TextDocument[] {
+  const docs: vscode.TextDocument[] = [];
+  for (const doc of vscode.workspace.textDocuments ?? []) {
+    if (doc.uri.scheme !== EDIT_URI_SCHEME || !doc.isDirty) {
+      continue;
+    }
+    try {
+      const ref = fromEditUri(doc.uri);
+      if ((prId === undefined || ref.prId === prId) && (path === undefined || ref.path === path)) {
+        docs.push(doc);
+      }
+    } catch {
+      // ignore malformed editor URIs
+    }
+  }
+  return docs;
+}
+
+export async function revertDirtyDraftDocs(prId: string, path?: string): Promise<void> {
+  for (const doc of findDirtyDraftDocs(prId, path)) {
+    await vscode.window.showTextDocument(doc, { preview: false, preserveFocus: false });
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  }
+}
+
+function isEditSchemeUri(candidate: unknown): boolean {
+  if (!candidate || typeof candidate !== "object" || !("scheme" in candidate)) {
+    return false;
+  }
+  const scheme = (candidate as { scheme?: unknown }).scheme;
+  return scheme === EDIT_URI_SCHEME || scheme === EDIT_BASE_URI_SCHEME;
+}
+
+function isEditTab(input: unknown): boolean {
+  if (!input || typeof input !== "object") {
+    return false;
+  }
+  const record = input as { uri?: unknown; original?: unknown; modified?: unknown };
+  return isEditSchemeUri(record.uri) || isEditSchemeUri(record.original) || isEditSchemeUri(record.modified);
+}
+
+export async function closeAllEditTabs(): Promise<void> {
+  const tabGroups = vscode.window.tabGroups;
+  if (!tabGroups?.all) {
+    return;
+  }
+  const tabsToClose = tabGroups.all.flatMap((group) => group.tabs.filter((tab) => isEditTab(tab.input)));
+  if (tabsToClose.length) {
+    await tabGroups.close(tabsToClose, true);
+  }
+}
+
 export class PrEditFileSystem implements vscode.FileSystemProvider, vscode.Disposable {
   private readonly changeEmitter = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
   readonly onDidChangeFile = this.changeEmitter.event;

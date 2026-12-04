@@ -534,7 +534,7 @@
         },
         {
           "command": "githubControlCenter.openTextDiff",
-          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == prFile",
+          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == prFile && !ghccExtraDraft",
           "group": "1_open@1"
         },
         {

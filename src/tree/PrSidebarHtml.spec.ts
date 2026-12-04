@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { runInNewContext, Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -1978,32 +1979,50 @@ describe("sidebar webview runtime (node:vm)", () => {
 
     const commitBtn = vm.mockDocument.treeRoot.querySelectorAll(".pr-draft-commit-btn")[0];
     expect(commitBtn.textContent).toBe("Commit (2)");
+    vm.postMessage.mockClear();
     commitBtn.click();
-    expect(vm.postMessage).toHaveBeenCalledWith({ command: "commitPrDrafts", prId: "PR_1" });
+    expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "commitPrDrafts", prId: "PR_1" });
 
     vm.postMessage.mockClear();
     vm.mockDocument.treeRoot.querySelectorAll(".pr-draft-discard-btn")[0].click();
-    expect(vm.postMessage).toHaveBeenCalledWith({ command: "discardPrDrafts", prId: "PR_1" });
+    expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "discardPrDrafts", prId: "PR_1" });
 
     const fileRows = vm.mockDocument.treeRoot.querySelectorAll(".file-row");
     expect(fileRows).toHaveLength(2);
     expect(fileRows[0].classList.contains("is-draft")).toBe(true);
-    expect(JSON.parse(fileRows[0].getAttribute("data-vscode-context") || "{}")).toMatchObject({
+    const regularCtx = JSON.parse(fileRows[0].getAttribute("data-vscode-context") || "{}");
+    expect(regularCtx).toMatchObject({
       webviewSection: "prFile",
       prId: "PR_1",
       filePath: "src/app.ts",
       ghccHasDraft: true,
     });
+    expect(regularCtx.ghccExtraDraft).toBeUndefined();
     expect(fileRows[0].querySelectorAll(".file-draft-dot")).toHaveLength(1);
 
     vm.postMessage.mockClear();
     fileRows[0].querySelectorAll(".file-action-btn")[0].click();
-    expect(vm.postMessage).toHaveBeenCalledWith({ command: "editPrFile", prId: "PR_1", filePath: "src/app.ts" });
+    expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "editPrFile", prId: "PR_1", filePath: "src/app.ts" });
 
     expect(fileRows[1].getAttribute("data-row-kind")).toBe("extraDraft");
+    expect(JSON.parse(fileRows[1].getAttribute("data-vscode-context") || "{}")).toMatchObject({
+      webviewSection: "prFile",
+      prId: "PR_1",
+      filePath: "README.md",
+      ghccHasDraft: true,
+      ghccExtraDraft: true,
+    });
     expect(fileRows[1].querySelectorAll(".file-draft-pill")[0].textContent).toBe("draft");
     vm.postMessage.mockClear();
     fileRows[1].click();
-    expect(vm.postMessage).toHaveBeenCalledWith({ command: "editExtraDraftFile", prId: "PR_1", filePath: "README.md" });
+    expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "editExtraDraftFile", prId: "PR_1", filePath: "README.md" });
+
+    const manifest = JSON.parse(readFileSync("package.json", "utf8")) as {
+      contributes: { menus: { "webview/context": Array<{ command: string; when: string }> } };
+    };
+    const openTextDiffMenu = manifest.contributes.menus["webview/context"].find(
+      (entry) => entry.command === "githubControlCenter.openTextDiff",
+    );
+    expect(openTextDiffMenu?.when).toContain("!ghccExtraDraft");
   });
 });
