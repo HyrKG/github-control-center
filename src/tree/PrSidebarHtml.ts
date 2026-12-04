@@ -31,6 +31,11 @@ export interface ISidebarClientStrings {
   collapseAllRepos: string;
   expandAllFolders: string;
   collapseAllFolders: string;
+  editFile: string;
+  discardAllChanges: string;
+  editedDraft: string;
+  draftBadge: string;
+  extraDraftFile: string;
 }
 
 export interface ISidebarFileView {
@@ -41,7 +46,14 @@ export interface ISidebarFileView {
   additions: number;
   deletions: number;
   viewed: boolean;
+  hasDraft?: boolean;
   tooltip: string;
+}
+
+export interface ISidebarExtraDraftView {
+  path: string;
+  name: string;
+  dir: string;
 }
 
 export interface ISidebarFolderView {
@@ -55,7 +67,7 @@ export type ISidebarPrFilesState =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "loaded"; totalCount: number; folders: ISidebarFolderView[]; files: ISidebarFileView[] };
+  | { status: "loaded"; totalCount: number; folders: ISidebarFolderView[]; files: ISidebarFileView[]; extraDrafts?: ISidebarExtraDraftView[] };
 
 export interface ISidebarPrView {
   id: string;
@@ -72,6 +84,8 @@ export interface ISidebarPrView {
   meta: string;
   tooltip: string;
   expanded: boolean;
+  draftCount?: number;
+  draftCommitLabel?: string;
   filesState: ISidebarPrFilesState;
 }
 
@@ -159,6 +173,11 @@ const SIDEBAR_CSS = `
   --ghcc-favorite-fill: #ffd43b;
   --ghcc-favorite-stroke: #c98a00;
   --ghcc-favorite-page-fill: #fff9db;
+  --ghcc-draft-dot: #b45309;
+  --ghcc-draft-fg: #92400e;
+  --ghcc-draft-bg: rgba(217, 119, 6, 0.14);
+  --ghcc-draft-border: rgba(180, 83, 9, 0.42);
+  --ghcc-draft-hover-bg: rgba(217, 119, 6, 0.24);
 }
 
 body.vscode-light,
@@ -166,6 +185,11 @@ body.vscode-high-contrast-light {
   --ghcc-favorite-fill: #ffd43b;
   --ghcc-favorite-stroke: #c98a00;
   --ghcc-favorite-page-fill: #fff9db;
+  --ghcc-draft-dot: #b45309;
+  --ghcc-draft-fg: #92400e;
+  --ghcc-draft-bg: rgba(217, 119, 6, 0.14);
+  --ghcc-draft-border: rgba(180, 83, 9, 0.42);
+  --ghcc-draft-hover-bg: rgba(217, 119, 6, 0.24);
 }
 
 body.vscode-dark,
@@ -173,6 +197,11 @@ body.vscode-high-contrast {
   --ghcc-favorite-fill: #ffd43b;
   --ghcc-favorite-stroke: #eab308;
   --ghcc-favorite-page-fill: var(--vscode-sideBar-background, #181818);
+  --ghcc-draft-dot: #f59e0b;
+  --ghcc-draft-fg: #fbbf24;
+  --ghcc-draft-bg: rgba(245, 158, 11, 0.16);
+  --ghcc-draft-border: rgba(245, 158, 11, 0.44);
+  --ghcc-draft-hover-bg: rgba(245, 158, 11, 0.26);
 }
 
 * {
@@ -934,6 +963,167 @@ html, body {
   opacity: 0.62;
 }
 
+.file-row.is-draft .file-name {
+  color: var(--ghcc-draft-fg);
+  font-weight: 500;
+}
+
+.file-draft-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ghcc-draft-dot);
+}
+
+.file-draft-pill {
+  flex: 0 0 auto;
+  margin-left: 8px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--ghcc-draft-border);
+  background: var(--ghcc-draft-bg);
+  color: var(--ghcc-draft-fg);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.file-actions {
+  flex: 0 0 auto;
+  margin-left: 0;
+  display: inline-flex;
+  align-items: center;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.file-row:hover .file-actions,
+.file-row:focus-within .file-actions,
+.file-row.is-focused .file-actions {
+  margin-left: 4px;
+  max-width: 20px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.file-action-btn {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ghcc-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.file-action-btn:hover {
+  background: var(--ghcc-hover-bg);
+  color: var(--ghcc-fg);
+}
+
+.file-action-btn:focus-visible {
+  outline: 1px solid var(--ghcc-focus);
+  outline-offset: -1px;
+}
+
+.file-action-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pr-draft-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding-left: 20px;
+  margin-top: 2px;
+  overflow: hidden;
+}
+
+.pr-draft-commit-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--ghcc-draft-border);
+  border-radius: 3px;
+  background: var(--ghcc-draft-bg);
+  color: var(--ghcc-draft-fg);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.pr-draft-commit-btn:hover {
+  background: var(--ghcc-draft-hover-bg);
+}
+
+.pr-draft-commit-btn:focus-visible {
+  outline: 1px solid var(--ghcc-focus);
+  outline-offset: -1px;
+}
+
+.pr-draft-commit-btn svg {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+}
+
+.pr-draft-commit-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-draft-discard-btn {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--ghcc-border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ghcc-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pr-draft-discard-btn:hover {
+  background: var(--ghcc-hover-bg);
+  color: var(--ghcc-fg);
+}
+
+.pr-draft-discard-btn:focus-visible {
+  outline: 1px solid var(--ghcc-focus);
+  outline-offset: -1px;
+}
+
+.pr-draft-discard-btn svg {
+  width: 11px;
+  height: 11px;
+}
+
 .file-dir {
   flex: 0 1000 auto;
   min-width: 0;
@@ -1103,6 +1293,18 @@ const SIDEBAR_SCRIPT = `
       { tag: "rect", x: "2", y: "4.5", width: "9.5", height: "9.5", rx: "1.4", stroke: "currentColor", sw: "1.25", fill: "none" },
       { tag: "path", d: "M4.5 9.25h4.5", stroke: "currentColor", sw: "1.35", fill: "none", cap: "round" },
     ],
+    edit: [
+      { tag: "path", d: "M11.3 2.5a1.5 1.5 0 0 1 2.2 2.1L6 12.1 2.8 13.2l1.1-3.2 7.4-7.5z", stroke: "currentColor", sw: "1.25", fill: "none", join: "round" },
+      { tag: "path", d: "M9.8 4l2.2 2.2", stroke: "currentColor", sw: "1.2", fill: "none" },
+    ],
+    commit: [
+      { tag: "circle", cx: "8", cy: "8", r: "2.6", stroke: "currentColor", sw: "1.4", fill: "none" },
+      { tag: "path", d: "M1.5 8h3.9M10.6 8h3.9", stroke: "currentColor", sw: "1.4", fill: "none", cap: "round" },
+    ],
+    discard: [
+      { tag: "path", d: "M3.5 5h7.2a2.8 2.8 0 1 1 0 5.6H6.2", stroke: "currentColor", sw: "1.35", fill: "none", cap: "round" },
+      { tag: "path", d: "M5.8 2.8L3.3 5l2.5 2.2", stroke: "currentColor", sw: "1.35", fill: "none", cap: "round", join: "round" },
+    ],
   };
 
   function persistUiState() {
@@ -1248,7 +1450,7 @@ const SIDEBAR_SCRIPT = `
   function renderFileRow(pr, file, depth, parentRowId, showDir) {
     var rowId = "file:" + pr.id + ":" + file.path;
     var row = document.createElement("div");
-    row.className = "row file-row " + depthClass(depth) + (file.viewed ? " is-viewed" : "");
+    row.className = "row file-row " + depthClass(depth) + (file.viewed ? " is-viewed" : "") + (file.hasDraft ? " is-draft" : "");
     row.setAttribute("role", "treeitem");
     row.setAttribute("data-row-id", rowId);
     row.setAttribute("data-row-kind", "file");
@@ -1260,6 +1462,7 @@ const SIDEBAR_SCRIPT = `
       webviewSection: "prFile",
       prId: pr.id,
       filePath: file.path,
+      ...(file.hasDraft ? { ghccHasDraft: true } : {}),
       preventDefaultContextMenuItems: true,
     }));
 
@@ -1302,15 +1505,95 @@ const SIDEBAR_SCRIPT = `
 
     main.appendChild(checkBtn);
     main.appendChild(statusIcon);
+    if (file.hasDraft) {
+      var dot = document.createElement("span");
+      dot.className = "file-draft-dot";
+      dot.setAttribute("title", strings.editedDraft || "Edited draft (pending commit)");
+      main.appendChild(dot);
+    }
     main.appendChild(labelGroup);
 
     row.appendChild(main);
     row.appendChild(makeDiffstat(file.additions, file.deletions));
 
+    var fileActions = document.createElement("div");
+    fileActions.className = "file-actions";
+    var editFileBtn = document.createElement("button");
+    editFileBtn.type = "button";
+    editFileBtn.className = "file-action-btn";
+    editFileBtn.tabIndex = -1;
+    var editLabel = strings.editFile || "Edit file";
+    editFileBtn.setAttribute("aria-label", editLabel);
+    editFileBtn.setAttribute("title", editLabel);
+    editFileBtn.appendChild(createSvg("edit"));
+    editFileBtn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      vscode.postMessage({ command: "editPrFile", prId: pr.id, filePath: file.path });
+    });
+    fileActions.appendChild(editFileBtn);
+    row.appendChild(fileActions);
+
     row.addEventListener("click", function () {
       selectedRowId = rowId;
       setActiveRow(rowId, true);
       vscode.postMessage({ command: "openFileDiff", prId: pr.id, filePath: file.path });
+    });
+
+    return row;
+  }
+
+  function renderExtraDraftRow(pr, draft, parentRowId) {
+    var rowId = "extra-draft:" + pr.id + ":" + draft.path;
+    var row = document.createElement("div");
+    row.className = "row file-row is-draft " + depthClass(0);
+    row.setAttribute("role", "treeitem");
+    row.setAttribute("data-row-id", rowId);
+    row.setAttribute("data-row-kind", "extraDraft");
+    row.setAttribute("data-parent-id", parentRowId);
+    row.setAttribute("data-pr-id", pr.id);
+    row.setAttribute("data-file-path", draft.path);
+    row.setAttribute("title", draft.path + "\\n" + (strings.extraDraftFile || "Repository file edited in draft (pending commit)"));
+    row.setAttribute("data-vscode-context", JSON.stringify({
+      webviewSection: "prFile",
+      prId: pr.id,
+      filePath: draft.path,
+      ghccHasDraft: true,
+      ghccExtraDraft: true,
+      preventDefaultContextMenuItems: true,
+    }));
+
+    var main = document.createElement("div");
+    main.className = "file-main";
+    main.appendChild(makeIcon("edit", "file-status-icon change-MODIFIED"));
+    var dot = document.createElement("span");
+    dot.className = "file-draft-dot";
+    dot.setAttribute("title", strings.editedDraft || "Edited draft (pending commit)");
+    main.appendChild(dot);
+
+    var labelGroup = document.createElement("div");
+    labelGroup.className = "file-label-group";
+    var nameEl = document.createElement("span");
+    nameEl.className = "file-name";
+    nameEl.textContent = draft.name;
+    labelGroup.appendChild(nameEl);
+    if (draft.dir) {
+      var dirEl = document.createElement("span");
+      dirEl.className = "file-dir";
+      dirEl.textContent = draft.dir;
+      labelGroup.appendChild(dirEl);
+    }
+    main.appendChild(labelGroup);
+    row.appendChild(main);
+
+    var badge = document.createElement("span");
+    badge.className = "file-draft-pill";
+    badge.textContent = strings.draftBadge || "draft";
+    row.appendChild(badge);
+
+    row.addEventListener("click", function () {
+      selectedRowId = rowId;
+      setActiveRow(rowId, true);
+      vscode.postMessage({ command: "editExtraDraftFile", prId: pr.id, filePath: draft.path });
     });
 
     return row;
@@ -1476,7 +1759,8 @@ const SIDEBAR_SCRIPT = `
     }
 
     if (state.status === "loaded") {
-      if (state.totalCount === 0) {
+      var extraDrafts = state.extraDrafts || [];
+      if (state.totalCount === 0 && extraDrafts.length === 0) {
         var emptyRow = document.createElement("div");
         emptyRow.className = "status-row";
         var emptyText = document.createElement("span");
@@ -1487,6 +1771,9 @@ const SIDEBAR_SCRIPT = `
         return;
       }
       renderFolderItems(fragment, pr, state.folders, state.files, 0, prRowId, snapshot.layout === "flat");
+      for (var e = 0; e < extraDrafts.length; e++) {
+        fragment.appendChild(renderExtraDraftRow(pr, extraDrafts[e], prRowId));
+      }
     }
   }
 
@@ -1512,6 +1799,7 @@ const SIDEBAR_SCRIPT = `
     row.setAttribute("data-vscode-context", JSON.stringify({
       webviewSection: "pr",
       prId: pr.id,
+      ...(pr.draftCount && pr.draftCount > 0 ? { ghccHasDraft: true } : {}),
       preventDefaultContextMenuItems: true,
     }));
 
@@ -1658,6 +1946,43 @@ const SIDEBAR_SCRIPT = `
 
     row.appendChild(line1);
     row.appendChild(line2);
+    if (pr.draftCount && pr.draftCount > 0) {
+      var draftBar = document.createElement("div");
+      draftBar.className = "pr-draft-bar";
+      var commitBtn = document.createElement("button");
+      commitBtn.type = "button";
+      commitBtn.className = "pr-draft-commit-btn";
+      commitBtn.tabIndex = -1;
+      var commitLabel = pr.draftCommitLabel || ("Commit (" + pr.draftCount + ")");
+      commitBtn.setAttribute("aria-label", commitLabel);
+      commitBtn.setAttribute("title", commitLabel);
+      commitBtn.appendChild(createSvg("commit"));
+      var commitText = document.createElement("span");
+      commitText.className = "pr-draft-commit-text";
+      commitText.textContent = commitLabel;
+      commitBtn.appendChild(commitText);
+      commitBtn.addEventListener("click", function (event) {
+        event.stopPropagation();
+        vscode.postMessage({ command: "commitPrDrafts", prId: pr.id });
+      });
+
+      var discardBtn = document.createElement("button");
+      discardBtn.type = "button";
+      discardBtn.className = "pr-draft-discard-btn";
+      discardBtn.tabIndex = -1;
+      var discardLabel = strings.discardAllChanges || "Discard all draft edits";
+      discardBtn.setAttribute("aria-label", discardLabel);
+      discardBtn.setAttribute("title", discardLabel);
+      discardBtn.appendChild(createSvg("discard"));
+      discardBtn.addEventListener("click", function (event) {
+        event.stopPropagation();
+        vscode.postMessage({ command: "discardPrDrafts", prId: pr.id });
+      });
+
+      draftBar.appendChild(commitBtn);
+      draftBar.appendChild(discardBtn);
+      row.appendChild(draftBar);
+    }
 
     row.addEventListener("click", function () {
       selectedRowId = prRowId;
@@ -2199,6 +2524,13 @@ const SIDEBAR_SCRIPT = `
         if (diffPrId && diffPath) {
           selectedRowId = rowId;
           vscode.postMessage({ command: "openFileDiff", prId: diffPrId, filePath: diffPath });
+        }
+      } else if (kind === "extraDraft") {
+        var draftPrId = current.getAttribute("data-pr-id");
+        var draftPath = current.getAttribute("data-file-path");
+        if (draftPrId && draftPath) {
+          selectedRowId = rowId;
+          vscode.postMessage({ command: "editExtraDraftFile", prId: draftPrId, filePath: draftPath });
         }
       } else if (kind === "retry") {
         var retryPrId = current.getAttribute("data-pr-id");

@@ -319,6 +319,10 @@ export class DetailsSession {
     this.activeSessionKey = undefined;
   }
 
+  invalidateDetails(prId: string): void {
+    this.detailsCache.delete(prId);
+  }
+
   dispose(): void {
     this.disposed = true;
     this.coldOpenInFlight = false;

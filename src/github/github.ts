@@ -315,7 +315,7 @@ export function getSession(createIfNone: boolean): Thenable<vscode.Authenticatio
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
-async function postGraphQl<TData>(
+export async function postGraphQl<TData>(
   token: string,
   query: string,
   variables?: Record<string, unknown>,
@@ -419,18 +419,21 @@ export async function fetchFileContent(token: string, repo: string, path: string
   return response.text();
 }
 
-function fileContentsPath(repo: string, path: string, ref: string): string {
+export function encodeRepoPath(repo: string): string {
   const repoParts = repo.split("/");
   if (repoParts.length !== 2 || repoParts.some((part) => !part || part === "." || part === "..")) {
     throw new Error(`Invalid repository name: ${repo}`);
   }
+  return repoParts.map(encodeURIComponent).join("/");
+}
+
+export function fileContentsPath(repo: string, path: string, ref: string): string {
   const pathSegments = path.split("/");
   if (pathSegments.some((segment) => !segment || segment === "." || segment === "..")) {
     throw new Error(`Invalid repository file path: ${path}`);
   }
-  const encodedRepo = repoParts.map(encodeURIComponent).join("/");
   const encodedPath = pathSegments.map(encodeURIComponent).join("/");
-  return `/repos/${encodedRepo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
+  return `/repos/${encodeRepoPath(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
 }
 
 export class FileTooLargeError extends LocalizedError {

@@ -43,6 +43,10 @@ export class AsyncOidCache<TValue> {
     this.cache.clear();
   }
 
+  delete(prId: string): void {
+    this.cache.delete(prId);
+  }
+
   load(prId: string, oid: string, create: () => Promise<TValue>): Promise<TValue> {
     const cached = this.cache.get(prId, oid);
     if (cached) {
