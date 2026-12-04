@@ -199,6 +199,42 @@
         "command": "githubControlCenter.clearBriefCache",
         "title": "%commands.clearBriefCache%",
         "category": "%extension.name%"
+      },
+      {
+        "command": "githubControlCenter.edit.openFile",
+        "title": "%commands.edit.openFile%",
+        "category": "%extension.name%",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "githubControlCenter.edit.openRepoFile",
+        "title": "%commands.edit.openRepoFile%",
+        "category": "%extension.name%",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "githubControlCenter.edit.commitPr",
+        "title": "%commands.edit.commitPr%",
+        "category": "%extension.name%",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "githubControlCenter.edit.viewDiff",
+        "title": "%commands.edit.viewDiff%",
+        "category": "%extension.name%",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "githubControlCenter.edit.discardFile",
+        "title": "%commands.edit.discardFile%",
+        "category": "%extension.name%",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "githubControlCenter.edit.discardPr",
+        "title": "%commands.edit.discardPr%",
+        "category": "%extension.name%",
+        "icon": "$(discard)"
       }
     ],
     "configuration": [
@@ -464,6 +500,30 @@
         {
           "command": "githubControlCenter.toggleFavoriteRepo",
           "when": "false"
+        },
+        {
+          "command": "githubControlCenter.edit.openFile",
+          "when": "resourceScheme == ghcc-pr"
+        },
+        {
+          "command": "githubControlCenter.edit.openRepoFile",
+          "when": "false"
+        },
+        {
+          "command": "githubControlCenter.edit.commitPr",
+          "when": "resourceScheme == ghcc-edit"
+        },
+        {
+          "command": "githubControlCenter.edit.viewDiff",
+          "when": "resourceScheme == ghcc-edit"
+        },
+        {
+          "command": "githubControlCenter.edit.discardFile",
+          "when": "resourceScheme == ghcc-edit"
+        },
+        {
+          "command": "githubControlCenter.edit.discardPr",
+          "when": "false"
         }
       ],
       "webview/context": [
@@ -478,6 +538,16 @@
           "group": "1_open@1"
         },
         {
+          "command": "githubControlCenter.edit.openFile",
+          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == prFile",
+          "group": "1_open@2"
+        },
+        {
+          "command": "githubControlCenter.edit.discardFile",
+          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == prFile && ghccHasDraft",
+          "group": "1_open@3"
+        },
+        {
           "command": "githubControlCenter.checkoutPr",
           "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == pr",
           "group": "1_actions@1"
@@ -486,6 +556,21 @@
           "command": "githubControlCenter.openPr",
           "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == pr",
           "group": "1_actions@2"
+        },
+        {
+          "command": "githubControlCenter.edit.openRepoFile",
+          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == pr",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "githubControlCenter.edit.commitPr",
+          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == pr && ghccHasDraft",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "githubControlCenter.edit.discardPr",
+          "when": "(webviewId == githubControlCenter.toReview || webviewId == githubControlCenter.reviewed || webviewId == githubControlCenter.mine) && webviewSection == pr && ghccHasDraft",
+          "group": "1_edit@2"
         },
         {
           "command": "githubControlCenter.copyPrUrl",
@@ -513,6 +598,26 @@
           "command": "githubControlCenter.review.addFileComment",
           "when": "resourceScheme == ghcc-pr",
           "group": "navigation@1"
+        },
+        {
+          "command": "githubControlCenter.edit.openFile",
+          "when": "resourceScheme == ghcc-pr",
+          "group": "navigation@2"
+        },
+        {
+          "command": "githubControlCenter.edit.commitPr",
+          "when": "resourceScheme == ghcc-edit",
+          "group": "navigation@1"
+        },
+        {
+          "command": "githubControlCenter.edit.viewDiff",
+          "when": "resourceScheme == ghcc-edit",
+          "group": "navigation@2"
+        },
+        {
+          "command": "githubControlCenter.edit.discardFile",
+          "when": "resourceScheme == ghcc-edit",
+          "group": "navigation@3"
         }
       ],
       "comments/commentThread/context": [

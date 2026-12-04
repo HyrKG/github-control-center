@@ -34,6 +34,11 @@ const DEFAULT_STRINGS: ISidebarClientStrings = {
   collapseAllRepos: "Collapse all repositories",
   expandAllFolders: "Expand all folders",
   collapseAllFolders: "Collapse all folders",
+  editFile: "Edit file",
+  discardAllChanges: "Discard all draft edits",
+  editedDraft: "Edited draft (pending commit)",
+  draftBadge: "draft",
+  extraDraftFile: "Repository file edited in draft (pending commit)",
 };
 
 function extractScripts(html: string): { bootJson: string; scriptCode: string } {
@@ -1907,5 +1912,98 @@ describe("sidebar webview runtime (node:vm)", () => {
 
     vm.sendState(makeSnap({ expanded: true, filesState: { status: "loaded", totalCount: 1, folders: [], files: [toView(files[files.length - 1])] } }));
     expect(vm.mockDocument.treeRoot.querySelectorAll(".pr-folder-toggle-btn")).toHaveLength(0);
+  });
+
+  it("renders PR draft bar, file draft markers, hover edit buttons, and extra draft rows with context flags", () => {
+    const snap: ISidebarSnapshot = {
+      signedIn: true,
+      layout: "flat",
+      groups: [
+        {
+          repo: "acme/repo",
+          favorite: false,
+          prs: [
+            {
+              id: "PR_1",
+              number: 42,
+              title: "Edit inline",
+              repo: "acme/repo",
+              author: "alice",
+              isDraft: false,
+              ciState: "SUCCESS",
+              reviewGlyph: null,
+              reviewTone: null,
+              additions: 10,
+              deletions: 2,
+              meta: "alice · opened today",
+              tooltip: "acme/repo",
+              expanded: true,
+              draftCount: 2,
+              draftCommitLabel: "Commit (2)",
+              filesState: {
+                status: "loaded",
+                totalCount: 1,
+                folders: [],
+                files: [
+                  {
+                    path: "src/app.ts",
+                    name: "app.ts",
+                    dir: "src",
+                    changeType: "MODIFIED",
+                    additions: 10,
+                    deletions: 2,
+                    viewed: false,
+                    hasDraft: true,
+                    tooltip: "src/app.ts",
+                  },
+                ],
+                extraDrafts: [{ path: "README.md", name: "README.md", dir: "" }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const vm = bootSidebarVm(snap);
+    const repoRow = vm.mockDocument.treeRoot.querySelectorAll(".repo-row")[0];
+    repoRow.click();
+
+    const prRow = vm.mockDocument.treeRoot.querySelectorAll(".pr-row")[0];
+    expect(JSON.parse(prRow.getAttribute("data-vscode-context") || "{}")).toMatchObject({
+      webviewSection: "pr",
+      prId: "PR_1",
+      ghccHasDraft: true,
+    });
+
+    const commitBtn = vm.mockDocument.treeRoot.querySelectorAll(".pr-draft-commit-btn")[0];
+    expect(commitBtn.textContent).toBe("Commit (2)");
+    commitBtn.click();
+    expect(vm.postMessage).toHaveBeenCalledWith({ command: "commitPrDrafts", prId: "PR_1" });
+
+    vm.postMessage.mockClear();
+    vm.mockDocument.treeRoot.querySelectorAll(".pr-draft-discard-btn")[0].click();
+    expect(vm.postMessage).toHaveBeenCalledWith({ command: "discardPrDrafts", prId: "PR_1" });
+
+    const fileRows = vm.mockDocument.treeRoot.querySelectorAll(".file-row");
+    expect(fileRows).toHaveLength(2);
+    expect(fileRows[0].classList.contains("is-draft")).toBe(true);
+    expect(JSON.parse(fileRows[0].getAttribute("data-vscode-context") || "{}")).toMatchObject({
+      webviewSection: "prFile",
+      prId: "PR_1",
+      filePath: "src/app.ts",
+      ghccHasDraft: true,
+    });
+    expect(fileRows[0].querySelectorAll(".file-draft-dot")).toHaveLength(1);
+
+    vm.postMessage.mockClear();
+    fileRows[0].querySelectorAll(".file-action-btn")[0].click();
+    expect(vm.postMessage).toHaveBeenCalledWith({ command: "editPrFile", prId: "PR_1", filePath: "src/app.ts" });
+
+    expect(fileRows[1].getAttribute("data-row-kind")).toBe("extraDraft");
+    expect(fileRows[1].querySelectorAll(".file-draft-pill")[0].textContent).toBe("draft");
+    vm.postMessage.mockClear();
+    fileRows[1].click();
+    expect(vm.postMessage).toHaveBeenCalledWith({ command: "editExtraDraftFile", prId: "PR_1", filePath: "README.md" });
   });
 });

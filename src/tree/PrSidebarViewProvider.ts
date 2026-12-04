@@ -29,6 +29,7 @@ export interface ISidebarActions {
   loadFiles(pr: IPullRequest): Promise<IPrFile[]>;
   getLayout(): FilesLayout;
   getFavoriteRepos(): string[];
+  getDraftPaths?(prId: string): ReadonlySet<string>;
   onSignIn(): void;
   onOpenPrDetails(pr: IPullRequest): void;
   onOpenPrExternal(pr: IPullRequest): void;
@@ -36,6 +37,10 @@ export interface ISidebarActions {
   onCheckoutPr(pr: IPullRequest): void;
   onToggleFavoriteRepo(repo: string): Promise<void> | void;
   onOpenFileDiff(node: IFileNode): void;
+  onEditPrFile?(node: IFileNode): void;
+  onEditExtraDraftFile?(pr: IPullRequest, filePath: string): void;
+  onCommitPrDrafts?(pr: IPullRequest): void;
+  onDiscardPrDrafts?(pr: IPullRequest): void;
   onToggleFileViewed(node: IFileNode, viewed: boolean): Promise<void>;
   onError(message: string): void;
 }
@@ -59,6 +64,10 @@ type SidebarWebviewMessage =
   | { command: "togglePrExpand"; prId: string }
   | { command: "retryLoadFiles"; prId: string }
   | { command: "openFileDiff"; prId: string; filePath: string }
+  | { command: "editPrFile"; prId: string; filePath: string }
+  | { command: "editExtraDraftFile"; prId: string; filePath: string }
+  | { command: "commitPrDrafts"; prId: string }
+  | { command: "discardPrDrafts"; prId: string }
   | { command: "toggleFileViewed"; prId: string; filePath: string; viewed: boolean };
 
 // APPROVED here is the "approved by someone else" glyph — the viewer's own approval renders the plain check
@@ -324,6 +333,34 @@ export class PrSidebarViewProvider implements vscode.WebviewViewProvider {
         }
         return;
       }
+      case "editPrFile": {
+        const node = this.findFileNode(message.prId, message.filePath);
+        if (node) {
+          this.actions.onEditPrFile?.(node);
+        }
+        return;
+      }
+      case "editExtraDraftFile": {
+        const pr = this.findPr(message.prId);
+        if (pr && typeof message.filePath === "string") {
+          this.actions.onEditExtraDraftFile?.(pr, message.filePath);
+        }
+        return;
+      }
+      case "commitPrDrafts": {
+        const pr = this.findPr(message.prId);
+        if (pr) {
+          this.actions.onCommitPrDrafts?.(pr);
+        }
+        return;
+      }
+      case "discardPrDrafts": {
+        const pr = this.findPr(message.prId);
+        if (pr) {
+          this.actions.onDiscardPrDrafts?.(pr);
+        }
+        return;
+      }
       case "toggleFileViewed": {
         if (typeof message.viewed !== "boolean") {
           return;
@@ -442,6 +479,11 @@ export class PrSidebarViewProvider implements vscode.WebviewViewProvider {
       tooltipLines.push(strings.yourReviewLabel(viewerReviewLabel));
     }
     const expanded = this.expandedPrIds.has(pr.id);
+    const draftPaths = this.actions.getDraftPaths?.(pr.id);
+    const draftCount = draftPaths?.size ?? 0;
+    if (draftCount > 0) {
+      tooltipLines.push(strings.pendingEditsLabel(draftCount));
+    }
     return {
       id: pr.id,
       number: pr.number,
@@ -457,11 +499,17 @@ export class PrSidebarViewProvider implements vscode.WebviewViewProvider {
       meta,
       tooltip: tooltipLines.join("\n"),
       expanded,
-      filesState: expanded ? this.toFilesState(pr.id, strings, layout) : { status: "idle" },
+      ...(draftCount > 0 ? { draftCount, draftCommitLabel: strings.commitChangesCount(draftCount) } : {}),
+      filesState: expanded ? this.toFilesState(pr.id, strings, layout, draftPaths) : { status: "idle" },
     };
   }
 
-  private toFilesState(prId: string, strings: ISidebarStrings, layout: FilesLayout): ISidebarPrFilesState {
+  private toFilesState(
+    prId: string,
+    strings: ISidebarStrings,
+    layout: FilesLayout,
+    draftPaths?: ReadonlySet<string>,
+  ): ISidebarPrFilesState {
     const entry = this.fileEntries.get(prId);
     if (!entry) {
       return { status: "idle" };
@@ -473,8 +521,23 @@ export class PrSidebarViewProvider implements vscode.WebviewViewProvider {
       return { status: "error", message: entry.errorMessage ?? "" };
     }
     const files = entry.files ?? [];
+    const prFilePaths = new Set(files.map((file) => file.path));
+    const extraDrafts = draftPaths
+      ? [...draftPaths]
+          .filter((filePath) => !prFilePaths.has(filePath))
+          .sort((first, second) => first.localeCompare(second))
+          .map((filePath) => {
+            const separatorIndex = filePath.lastIndexOf("/");
+            return {
+              path: filePath,
+              name: filePath.slice(separatorIndex + 1),
+              dir: separatorIndex === -1 ? "" : filePath.slice(0, separatorIndex),
+            };
+          })
+      : [];
     const toFileView = (file: IPrFile): ISidebarFileView => {
       const separatorIndex = file.path.lastIndexOf("/");
+      const hasDraft = Boolean(draftPaths?.has(file.path));
       return {
         path: file.path,
         name: file.path.slice(separatorIndex + 1),
@@ -483,14 +546,16 @@ export class PrSidebarViewProvider implements vscode.WebviewViewProvider {
         additions: file.additions,
         deletions: file.deletions,
         viewed: file.viewedState === "VIEWED",
-        tooltip: `${file.path}\n${strings.fileDiffSummary(file.additions, file.deletions, strings.changeTypes[file.changeType])}`,
+        ...(hasDraft ? { hasDraft: true } : {}),
+        tooltip: `${file.path}\n${strings.fileDiffSummary(file.additions, file.deletions, strings.changeTypes[file.changeType])}${hasDraft ? `\n${strings.client.editedDraft}` : ""}`,
       };
     };
+    const extraFields = extraDrafts.length > 0 ? { extraDrafts } : {};
     if (layout === "tree") {
       const root = buildSidebarFileTree(files, toFileView);
-      return { status: "loaded", totalCount: files.length, folders: root.folders, files: root.files };
+      return { status: "loaded", totalCount: files.length, folders: root.folders, files: root.files, ...extraFields };
     }
-    return { status: "loaded", totalCount: files.length, folders: [], files: files.map(toFileView) };
+    return { status: "loaded", totalCount: files.length, folders: [], files: files.map(toFileView), ...extraFields };
   }
 }
 

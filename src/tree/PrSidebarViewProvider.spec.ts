@@ -558,4 +558,45 @@ describe("PrSidebarViewProvider", () => {
       ]);
     }
   });
+
+  it("populates draft count, file draft markers, extra draft files, and dispatches inline edit webview commands", async () => {
+    const view = createMockWebviewView();
+    actions.getDraftPaths = () => new Set(["src/app.ts", "docs/notes.md"]);
+    actions.onEditPrFile = vi.fn();
+    actions.onEditExtraDraftFile = vi.fn();
+    actions.onCommitPrDrafts = vi.fn();
+    actions.onDiscardPrDrafts = vi.fn();
+    actions.loadFiles.mockResolvedValueOnce([buildFile({ path: "src/app.ts" })]);
+
+    const pr = buildPr({ id: "PR_1" });
+    provider.setPrs([pr]);
+    provider.resolveWebviewView(view as unknown as vscode.WebviewView);
+    view.webview.emitMessage({ command: "ready" });
+    view.webview.emitMessage({ command: "togglePrExpand", prId: "PR_1" });
+    await vi.waitFor(() => {
+      const snap = lastPostedSnapshot(view);
+      expect(snap.groups[0].prs[0].filesState.status).toBe("loaded");
+    });
+
+    const snap = lastPostedSnapshot(view);
+    const prView = snap.groups[0].prs[0];
+    expect(prView.draftCount).toBe(2);
+    expect(prView.draftCommitLabel).toBe("Commit (2)");
+    expect(prView.tooltip).toContain("2 uncommitted file edits");
+    expect(prView.filesState).toMatchObject({
+      status: "loaded",
+      folders: [{ path: "src", files: [expect.objectContaining({ path: "src/app.ts", hasDraft: true })] }],
+      extraDrafts: [{ path: "docs/notes.md", name: "notes.md", dir: "docs" }],
+    });
+
+    view.webview.emitMessage({ command: "editPrFile", prId: "PR_1", filePath: "src/app.ts" });
+    view.webview.emitMessage({ command: "editExtraDraftFile", prId: "PR_1", filePath: "docs/notes.md" });
+    view.webview.emitMessage({ command: "commitPrDrafts", prId: "PR_1" });
+    view.webview.emitMessage({ command: "discardPrDrafts", prId: "PR_1" });
+
+    expect(actions.onEditPrFile).toHaveBeenCalledWith({ kind: "file", pr, file: expect.objectContaining({ path: "src/app.ts" }) });
+    expect(actions.onEditExtraDraftFile).toHaveBeenCalledWith(pr, "docs/notes.md");
+    expect(actions.onCommitPrDrafts).toHaveBeenCalledWith(pr);
+    expect(actions.onDiscardPrDrafts).toHaveBeenCalledWith(pr);
+  });
 });

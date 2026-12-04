@@ -15,6 +15,10 @@ export class EventEmitter<TEvent> {
       listener(event);
     }
   }
+
+  dispose(): void {
+    this.listeners.length = 0;
+  }
 }
 
 interface IUriParts {
@@ -87,4 +91,37 @@ export enum CommentThreadCollapsibleState {
 
 export class MarkdownString {
   constructor(public readonly value: string) {}
+}
+
+export enum FileType {
+  Unknown = 0,
+  File = 1,
+  Directory = 2,
+  SymbolicLink = 64,
+}
+
+export enum FileChangeType {
+  Changed = 1,
+  Created = 2,
+  Deleted = 3,
+}
+
+export class FileSystemError extends Error {
+  constructor(public readonly code: string, message?: string) {
+    super(message ?? code);
+  }
+
+  static FileNotFound(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError("FileNotFound", String(messageOrUri ?? "FileNotFound"));
+  }
+
+  static NoPermissions(messageOrUri?: string | Uri): FileSystemError {
+    return new FileSystemError("NoPermissions", String(messageOrUri ?? "NoPermissions"));
+  }
+}
+
+export enum ProgressLocation {
+  SourceControl = 1,
+  Window = 10,
+  Notification = 15,
 }

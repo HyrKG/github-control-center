@@ -21,6 +21,8 @@ export interface ISidebarStrings {
   updatingViewedFailed: (error: string) => string;
   viewerReviewLabel: (pr: IPullRequest) => string;
   formatAge: (createdAt: string, now?: number) => string;
+  commitChangesCount: (count: number) => string;
+  pendingEditsLabel: (count: number) => string;
 }
 
 function welcomeStrings(viewKind: SidebarViewKind): { signInMessage: string; emptyMessage: string } {
@@ -72,6 +74,11 @@ export function createSidebarStrings(viewKind: SidebarViewKind): ISidebarStrings
       collapseAllRepos: vscode.l10n.t("Collapse all repositories"),
       expandAllFolders: vscode.l10n.t("Expand all folders"),
       collapseAllFolders: vscode.l10n.t("Collapse all folders"),
+      editFile: vscode.l10n.t("Edit file"),
+      discardAllChanges: vscode.l10n.t("Discard all draft edits"),
+      editedDraft: vscode.l10n.t("Edited draft (pending commit)"),
+      draftBadge: vscode.l10n.t("draft"),
+      extraDraftFile: vscode.l10n.t("Repository file edited in draft (pending commit)"),
     },
     ciStates: {
       SUCCESS: vscode.l10n.t("SUCCESS"),
@@ -121,5 +128,8 @@ export function createSidebarStrings(viewKind: SidebarViewKind): ISidebarStrings
       }
       return vscode.l10n.t("opened {0} days ago", ageInDays);
     },
+    commitChangesCount: (count) => vscode.l10n.t("Commit ({0})", count),
+    pendingEditsLabel: (count) =>
+      count === 1 ? vscode.l10n.t("1 uncommitted file edit") : vscode.l10n.t("{0} uncommitted file edits", count),
   };
 }

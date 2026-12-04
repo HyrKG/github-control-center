@@ -41,6 +41,10 @@ import { PollScheduler } from "./poll/PollScheduler";
 import { PrSidebarViewProvider, type FilesLayout, type IFileNode, type ISidebarActions } from "./tree/PrSidebarViewProvider";
 import { PR_URI_SCHEME } from "./review/prUri";
 import { ReviewDecisionTracker } from "./poll/ReviewDecisionTracker";
+import { EditDraftStore } from "./edit/EditDraftStore";
+import { EDIT_BASE_URI_SCHEME, EDIT_URI_SCHEME } from "./edit/editUri";
+import { PrEditController } from "./edit/PrEditController";
+import { PrEditBaseContentProvider, PrEditFileSystem } from "./edit/PrEditFileSystem";
 import { MAX_IMAGE_BYTES, type IPrFile, type IPrFilePatch, type IPullRequest } from "./core/types";
 
 const BRIEF_CACHE_STATE_KEY = "githubControlCenter.briefCache";
@@ -108,6 +112,7 @@ export function activate(context: vscode.ExtensionContext): void {
     patchCache.clear();
     imagePreview.clear();
     detailsSession.clearDetailsCache();
+    editController.clear();
   }
 
   function syncAuthSession(session: vscode.AuthenticationSession | undefined): void {
@@ -161,6 +166,41 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   const contentProvider = new PrContentProvider(async (ref) => fetchFileContent(await requireToken(), ref.repo, ref.path, ref.sha));
+
+  const editDraftStore = new EditDraftStore();
+  let postCommitRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  function refreshAllSidebars(): void {
+    for (const provider of sidebarProviders) {
+      provider.refresh();
+    }
+  }
+  const editFileSystem = new PrEditFileSystem(editDraftStore, refreshAllSidebars);
+  const editBaseProvider = new PrEditBaseContentProvider(editDraftStore);
+  const editController = new PrEditController({
+    store: editDraftStore,
+    fileSystem: editFileSystem,
+    baseContentProvider: editBaseProvider,
+    requireToken,
+    fetchFileBytes: (token, repo, path, ref) => loadFileBytes(token, repo, path, ref),
+    findPr: (prId) => findPrById(prId),
+    findFileNode: (prId, filePath) => findFileNodeById(prId, filePath),
+    findPatch,
+    onDraftsChanged: refreshAllSidebars,
+    onPrCommitted: (prId) => {
+      fileListCache.delete(prId);
+      patchCache.delete(prId);
+      detailsSession.invalidateDetails(prId);
+      refreshAllSidebars();
+      void refresh({ force: true });
+      void detailsSession.refreshOpenDetails();
+      clearTimeout(postCommitRefreshTimer);
+      postCommitRefreshTimer = setTimeout(() => {
+        if (!disposed) {
+          void refresh({ force: true });
+        }
+      }, 3_000);
+    },
+  });
 
   const pendingStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left);
 
@@ -449,6 +489,7 @@ export function activate(context: vscode.ExtensionContext): void {
     loadFiles: loadPrFiles,
     getLayout: getFilesLayout,
     getFavoriteRepos,
+    getDraftPaths: (prId) => editDraftStore.getDirtyPaths(prId),
     onSignIn: () => void vscode.commands.executeCommand("githubControlCenter.signIn"),
     onOpenPrDetails: (pr) => void detailsSession.openPrDetails(pr),
     onOpenPrExternal: (pr) => openPr(pr.url),
@@ -456,6 +497,10 @@ export function activate(context: vscode.ExtensionContext): void {
     onCheckoutPr: (pr) => void checkoutBranch(pr.repo, pr.headRefName),
     onToggleFavoriteRepo: (repo) => toggleFavoriteRepo(repo),
     onOpenFileDiff: (node) => void openFileDiff(node),
+    onEditPrFile: (node) => void editController.openPrFile(node),
+    onEditExtraDraftFile: (pr, filePath) => void editController.openExtraDraftFile(pr, filePath),
+    onCommitPrDrafts: (pr) => void editController.commitPr(pr),
+    onDiscardPrDrafts: (pr) => void editController.discardPr(pr),
     onToggleFileViewed: async (node, viewed) => {
       await setFileViewed(await requireToken(), node.pr.id, node.file.path, viewed);
     },
@@ -467,6 +512,26 @@ export function activate(context: vscode.ExtensionContext): void {
   const mineProvider = new PrSidebarViewProvider("mine", sidebarActions);
   const sidebarProviders = [toReviewProvider, reviewedProvider, mineProvider];
   const sidebarViewOptions = { webviewOptions: { retainContextWhenHidden: true } };
+
+  function findPrById(prId: string): IPullRequest | undefined {
+    for (const provider of sidebarProviders) {
+      const found = provider.findPr(prId);
+      if (found) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+
+  function findFileNodeById(prId: string, filePath: string): IFileNode | undefined {
+    for (const provider of sidebarProviders) {
+      const found = provider.findFileNode(prId, filePath);
+      if (found) {
+        return found;
+      }
+    }
+    return undefined;
+  }
 
   function resolvePrTarget(target: unknown): IPullRequest | undefined {
     if (!target || typeof target !== "object") {
@@ -891,6 +956,7 @@ export function activate(context: vscode.ExtensionContext): void {
       dispose: () => {
         disposed = true;
         clearTimeout(pollTimer);
+        clearTimeout(postCommitRefreshTimer);
       },
     },
     { dispose: () => detailsSession.dispose() },
@@ -969,6 +1035,67 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.workspace.registerTextDocumentContentProvider(PR_URI_SCHEME, contentProvider),
+    vscode.workspace.registerFileSystemProvider(EDIT_URI_SCHEME, editFileSystem, { isCaseSensitive: true }),
+    vscode.workspace.registerTextDocumentContentProvider(EDIT_BASE_URI_SCHEME, editBaseProvider),
+    editFileSystem,
+    editBaseProvider,
+    vscode.commands.registerCommand("githubControlCenter.edit.openFile", (target: unknown) => {
+      const uri =
+        target && typeof target === "object" && "scheme" in target
+          ? (target as vscode.Uri)
+          : target === undefined
+            ? vscode.window.activeTextEditor?.document.uri
+            : undefined;
+      if (uri?.scheme === PR_URI_SCHEME) {
+        return editController.openFromPrUri(uri);
+      }
+      const node = resolveFileNodeTarget(target);
+      if (node) {
+        return editController.openPrFile(node);
+      }
+      const ctx = target && typeof target === "object" ? (target as IWebviewContextTarget) : undefined;
+      if (typeof ctx?.prId === "string" && typeof ctx?.filePath === "string") {
+        const pr = findPrById(ctx.prId);
+        if (pr) {
+          return editController.openExtraDraftFile(pr, ctx.filePath);
+        }
+      }
+      return undefined;
+    }),
+    vscode.commands.registerCommand("githubControlCenter.edit.openRepoFile", (target: unknown) => {
+      const pr = resolvePrTarget(target);
+      if (pr) {
+        return editController.openRepoFile(pr);
+      }
+      return undefined;
+    }),
+    vscode.commands.registerCommand("githubControlCenter.edit.commitPr", (target: unknown) => {
+      if (target && typeof target === "object" && "scheme" in target) {
+        return editController.commitPr(target as vscode.Uri);
+      }
+      return editController.commitPr(resolvePrTarget(target));
+    }),
+    vscode.commands.registerCommand("githubControlCenter.edit.viewDiff", (target: unknown) => {
+      const uri = target && typeof target === "object" && "scheme" in target ? (target as vscode.Uri) : undefined;
+      return editController.viewCurrentDiff(uri);
+    }),
+    vscode.commands.registerCommand("githubControlCenter.edit.discardFile", (target: unknown) => {
+      if (target && typeof target === "object" && "scheme" in target) {
+        return editController.discardFile(target as vscode.Uri);
+      }
+      const ctx = target && typeof target === "object" ? (target as IWebviewContextTarget) : undefined;
+      if (typeof ctx?.prId === "string" && typeof ctx?.filePath === "string") {
+        return editController.discardFile({ prId: ctx.prId, path: ctx.filePath });
+      }
+      return editController.discardFile(undefined);
+    }),
+    vscode.commands.registerCommand("githubControlCenter.edit.discardPr", (target: unknown) => {
+      const pr = resolvePrTarget(target);
+      if (pr) {
+        return editController.discardPr(pr);
+      }
+      return undefined;
+    }),
     vscode.commands.registerCommand("githubControlCenter.openFileDiff", (target: unknown) => {
       const node = resolveFileNodeTarget(target);
       if (node) {

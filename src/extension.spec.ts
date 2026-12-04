@@ -1,9 +1,11 @@
-import type * as vscode from "vscode";
+import * as vscode from "vscode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chineseBundle, setTestLocale } from "./core/localizationTestUtils";
 import type { IPullRequest, IReviewThreadsSnapshot } from "./core/types";
 import { activate } from "./extension";
 import * as github from "./github/github";
+import * as githubEditApi from "./edit/githubEditApi";
+import { toEditUri } from "./edit/PrEditFileSystem";
 import { toPrUri } from "./review/PrContentProvider";
 
 vi.mock("./github/github", async (importOriginal) => ({
@@ -64,6 +66,9 @@ const host = vi.hoisted(() => {
   let onSessionsChange: ((event: { provider: { id: string } }) => void) | undefined;
   let onConfigChange: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
   let contentProvider: vscode.TextDocumentContentProvider | undefined;
+  let fileSystemProvider: vscode.FileSystemProvider | undefined;
+  const textDocuments: Array<{ uri: vscode.Uri; isDirty: boolean; save: () => Promise<boolean> }> = [];
+  let activeTextEditor: { document: { uri: vscode.Uri } } | undefined;
 
   return {
     registered,
@@ -78,6 +83,12 @@ const host = vi.hoisted(() => {
     configInspect,
     clipboardWriteText,
     external: vi.fn(),
+    textDocuments,
+    getActiveTextEditor: () => activeTextEditor,
+    setActiveTextEditor: (editor: { document: { uri: vscode.Uri } } | undefined) => {
+      activeTextEditor = editor;
+    },
+    getFileSystemProvider: () => fileSystemProvider,
     createCommentThread: vi.fn(() => ({ ...subscription })),
     emitWindowState: (focused: boolean) => {
       host.window.state.focused = focused;
@@ -121,13 +132,25 @@ const host = vi.hoisted(() => {
         onConfigChange = cb;
         return subscription;
       },
-      registerTextDocumentContentProvider: (_scheme: string, provider: vscode.TextDocumentContentProvider) => {
-        contentProvider = provider;
+      registerTextDocumentContentProvider: (scheme: string, provider: vscode.TextDocumentContentProvider) => {
+        if (scheme === "ghcc-pr") {
+          contentProvider = provider;
+        }
         return subscription;
+      },
+      registerFileSystemProvider: (_scheme: string, provider: vscode.FileSystemProvider) => {
+        fileSystemProvider = provider;
+        return subscription;
+      },
+      get textDocuments() {
+        return textDocuments;
       },
     },
     window: {
       state: { focused: false },
+      get activeTextEditor() {
+        return activeTextEditor;
+      },
       createOutputChannel: () => ({ ...subscription, appendLine: vi.fn((line: string) => outputLines.push(line)) }),
       createStatusBarItem: () => statusBar,
       registerWebviewViewProvider: vi.fn((viewId: string, provider: vscode.WebviewViewProvider) => {
@@ -170,6 +193,8 @@ const host = vi.hoisted(() => {
       showErrorMessage: vi.fn<(message: string) => Promise<string | undefined>>().mockResolvedValue(undefined),
       showQuickPick: vi.fn<(items: readonly vscode.QuickPickItem[]) => Promise<vscode.QuickPickItem | undefined>>(),
       showInputBox: vi.fn().mockResolvedValue("review summary"),
+      showTextDocument: vi.fn(),
+      withProgress: vi.fn(async (_opts: unknown, task: () => Promise<unknown>) => task()),
     },
   };
 });
@@ -952,6 +977,90 @@ describe("localized extension actions", () => {
     await expect(runCommand("toggleFavoriteRepo", { webviewSection: "repo", repo: "acme/zeta" })).rejects.toThrow("settings write failed");
     await runCommand("toggleFavoriteRepo", { webviewSection: "repo", repo: "acme/zeta" });
     expect(host.configStore.get("favoriteRepos")).toEqual(["acme/alpha"]);
+  });
+
+  it("opens inline editable PR file, stages draft, commits in one commit, and clears drafts on session switch", async () => {
+    vi.mocked(github.fetchPullRequests).mockResolvedValueOnce({ toReview: [pr], mine: [], reviewed: [] });
+    vi.mocked(github.fetchPrFiles).mockResolvedValueOnce([
+      { path: "src/app.ts", changeType: "MODIFIED", additions: 2, deletions: 1, viewedState: "UNVIEWED" },
+    ]);
+    vi.mocked(github.fetchFileBytes).mockResolvedValueOnce({
+      bytes: new TextEncoder().encode("old line"),
+      contentType: "text/plain",
+    });
+    await runCommand("refresh");
+    await vi.waitFor(() => expect(github.fetchPullRequests).toHaveBeenCalledTimes(2));
+
+    let onMessage: ((message: unknown) => void) | undefined;
+    const mockView = {
+      badge: undefined as vscode.ViewBadge | undefined,
+      onDidDispose: () => ({ dispose: vi.fn() }),
+      webview: {
+        options: {},
+        html: "",
+        postMessage: vi.fn().mockResolvedValue(true),
+        onDidReceiveMessage: (cb: (message: unknown) => void) => {
+          onMessage = cb;
+          return { dispose: vi.fn() };
+        },
+      },
+    };
+    host.webviewViewProviders.get("githubControlCenter.toReview")!.resolveWebviewView(
+      mockView as unknown as vscode.WebviewView,
+      {} as vscode.WebviewViewResolveContext,
+      {} as vscode.CancellationToken,
+    );
+    onMessage?.({ command: "ready" });
+    onMessage?.({ command: "togglePrExpand", prId: pr.id });
+    await vi.waitFor(() => expect(github.fetchPrFiles).toHaveBeenCalledTimes(1));
+
+    // Open file for inline edit from sidebar context payload
+    await runCommand("edit.openFile", { webviewSection: "prFile", prId: pr.id, filePath: "src/app.ts" });
+    const editUri = toEditUri({
+      prId: pr.id,
+      repo: pr.repo,
+      headRepo: pr.repo,
+      prNumber: pr.number,
+      path: "src/app.ts",
+    });
+    expect(host.window.showTextDocument).toHaveBeenCalledWith(expect.objectContaining({ scheme: "ghcc-edit", path: "/src/app.ts" }), { preview: false });
+
+    // Save draft into FileSystemProvider -> sidebar snapshot reflects 1 uncommitted edit
+    const fsProvider = host.getFileSystemProvider()!;
+    await fsProvider.writeFile(editUri, new TextEncoder().encode("new line"), { create: true, overwrite: true });
+    const lastStateCall = [...mockView.webview.postMessage.mock.calls].reverse()[0]?.[0] as {
+      snapshot: { groups: Array<{ prs: Array<{ draftCount?: number }> }> };
+    };
+    expect(lastStateCall.snapshot.groups[0].prs[0].draftCount).toBe(1);
+
+    // Commit draft
+    vi.spyOn(githubEditApi, "fetchPrEditHead").mockResolvedValueOnce({
+      number: pr.number,
+      state: "OPEN",
+      repo: pr.repo,
+      headRepo: pr.repo,
+      headRefName: pr.headRefName,
+      headRefOid: pr.headRefOid,
+      isCrossRepository: false,
+      maintainerCanModify: true,
+      viewerDidAuthor: true,
+    });
+    const commitSpy = vi.spyOn(githubEditApi, "commitFilesToPrBranch").mockResolvedValueOnce({ commitSha: "1234567890abcdef" });
+    host.window.showInputBox.mockResolvedValueOnce("Edit PR #42");
+    await runCommand("edit.commitPr", { webviewSection: "pr", prId: pr.id });
+
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      const clearedStateCall = [...mockView.webview.postMessage.mock.calls].reverse().find(
+        ([payload]) => (payload as { snapshot?: { groups?: unknown[] } })?.snapshot?.groups?.length,
+      )?.[0] as { snapshot: { groups: Array<{ prs: Array<{ draftCount?: number }> }> } } | undefined;
+      expect(clearedStateCall?.snapshot.groups[0].prs[0].draftCount).toBeUndefined();
+    });
+
+    // Another draft is cleared automatically when GitHub session changes
+    await fsProvider.writeFile(editUri, new TextEncoder().encode("unsaved draft"), { create: true, overwrite: true });
+    host.emitSessionsChange("github");
+    expect(() => fsProvider.stat(editUri)).toThrow(vscode.FileSystemError);
   });
 });
 
