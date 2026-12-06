@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { audioMimeType } from "../core/audioMedia";
 import { toErrorMessage } from "../core/errors";
 import type { IPrFilePatch, IPullRequest } from "../core/types";
 import { FileTooLargeError } from "../github/github";
@@ -226,7 +227,7 @@ export class PrEditController {
         void vscode.window.showWarningMessage(vscode.l10n.t("File \"{0}\" exceeds the 2 MB inline edit limit.", path));
         return;
       }
-      if (imageMimeType(path, file.contentType) || isBinaryContent(file.bytes)) {
+      if (imageMimeType(path, file.contentType) || audioMimeType(path, file.contentType) || isBinaryContent(file.bytes)) {
         void vscode.window.showWarningMessage(vscode.l10n.t("Cannot edit binary or image file \"{0}\" inline.", path));
         return;
       }

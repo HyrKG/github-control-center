@@ -2,8 +2,8 @@ import { chineseBundle, setTestLocale } from "../core/localizationTestUtils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileTooLargeError } from "../github/github";
 import { BriefStore } from "../brief/briefState";
+import { MAX_AUDIO_BYTES, type IPrDetails, type IPullRequest, type UpdateBranchMethod } from "../core/types";
 import { DetailsSession } from "./DetailsSession";
-import type { IPrDetails, IPullRequest, UpdateBranchMethod } from "../core/types";
 
 /** flushes pending microtasks (promise chains) via a real macrotask tick */
 function flush(): Promise<void> {
@@ -78,6 +78,7 @@ function buildPanel() {
     isVisible: true,
     reenableActions: vi.fn(),
     postImageResolution: vi.fn(),
+    postAudioResolution: vi.fn(),
   };
 }
 
@@ -1178,5 +1179,49 @@ describe("DetailsSession image resolution", () => {
 
     resolveComment();
     await flush();
+  });
+});
+
+describe("DetailsSession audio resolution", () => {
+  it("loads a failed repository audio URL with MAX_AUDIO_BYTES and handles LFS / oversized / attachment links gracefully", async () => {
+    const deps = buildDeps();
+    const ogg = Buffer.from("OggS");
+    const lfs = Buffer.from("version https://git-lfs.github.com/spec/v1\noid sha256:" + "c".repeat(64) + "\nsize 1024\n");
+    deps.fetchPrDetails.mockResolvedValue(buildDetails({ headRefName: "feature/audio" }));
+    deps.fetchFileBytes
+      .mockResolvedValueOnce({ bytes: ogg, contentType: "audio/ogg" })
+      .mockResolvedValueOnce({ bytes: lfs, contentType: "text/plain" })
+      .mockRejectedValueOnce(new FileTooLargeError(MAX_AUDIO_BYTES));
+
+    const session = new DetailsSession(deps);
+    await session.openPrDetails(buildPr());
+
+    session.handleMessage({ command: "resolveAudio", src: "https://github.com/acme/private/blob/main/sfx/hit.ogg", requestId: "a1" });
+    session.handleMessage({ command: "resolveAudio", src: "https://github.com/acme/private/blob/main/sfx/big.ogg", requestId: "a2" });
+    session.handleMessage({ command: "resolveAudio", src: "https://github.com/acme/private/blob/main/sfx/huge.wav", requestId: "a3" });
+    session.handleMessage({ command: "resolveAudio", src: "https://github.com/user-attachments/assets/abc-123", requestId: "a4" });
+    await flush();
+
+    expect(deps.fetchFileBytes).toHaveBeenNthCalledWith(1, "token", "acme/private", "sfx/hit.ogg", "main", MAX_AUDIO_BYTES);
+    expect(deps.panel.postAudioResolution).toHaveBeenCalledWith({
+      requestId: "a1",
+      url: "https://github.com/acme/private/blob/main/sfx/hit.ogg",
+      base64: ogg.toString("base64"),
+      mime: "audio/ogg",
+    });
+    expect(deps.panel.postAudioResolution).toHaveBeenCalledWith({
+      requestId: "a2",
+      url: "https://github.com/acme/private/blob/main/sfx/big.ogg",
+      message: "This audio file is stored in Git LFS and cannot be previewed inline.",
+    });
+    expect(deps.panel.postAudioResolution).toHaveBeenCalledWith({
+      requestId: "a3",
+      url: "https://github.com/acme/private/blob/main/sfx/huge.wav",
+      message: "The audio file exceeds the 20 MB preview limit.",
+    });
+    expect(deps.panel.postAudioResolution).toHaveBeenCalledWith({
+      requestId: "a4",
+      url: "https://github.com/user-attachments/assets/abc-123",
+    });
   });
 });

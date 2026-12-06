@@ -8,7 +8,7 @@ import {
   safeJsonForScript,
 } from "../core/imageViewer";
 import { gitHubFileRoot } from "../github/fileUrls";
-import { MAX_IMAGE_BYTES } from "../core/types";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES } from "../core/types";
 import type { IBriefState, IPrDetails, IPrTimelineItem, UpdateBranchMethod } from "../core/types";
 import type { IPrDetailsStrings } from "./PrDetailsStrings";
 
@@ -154,6 +154,9 @@ const BASE_STYLE = `
   }
   .box-body { padding: 12px; overflow-x: auto; }
   .box-body img { max-width: 100%; }
+  .box-body audio { display: block; max-width: 100%; height: 36px; margin: 6px 0; }
+  .ghcc-inline-audio { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; max-width: 480px; }
+  .ghcc-inline-audio audio { margin: 0; width: 100%; }
   .gcc-mermaid { overflow-x: auto; margin: 8px 0; }
   .gcc-mermaid pre { background: var(--vscode-textCodeBlock-background); padding: 8px; border-radius: 6px; }
   .mermaid-diagram svg { max-width: 100%; height: auto; }
@@ -511,7 +514,7 @@ function htmlDocument(nonce: string, body: string, lang: string, script = ""): s
 <html lang="${escapeHtml(lang)}">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; media-src https: blob: data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
   <style>${BASE_STYLE}</style>
 </head>
 <body>
@@ -965,9 +968,10 @@ export function decodeHtmlEntities(value: string): string {
 // code samples cannot be mistaken for an image tag or a src attribute.
 export function normalizeBodyImages(html: string, fileRoot: string): string {
   return html.replace(/<!--[\s\S]*?-->|<[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi, (tag) => {
-    if (!/^<(?:img|source)(?=[\s/>])/i.test(tag)) {
+    if (!/^<(?:img|source|audio)(?=[\s/>])/i.test(tag)) {
       return tag;
     }
+    const isAudioTag = /^<audio(?=[\s/>])/i.test(tag);
     return tag.replace(/(\s+)([^\s=/>]+)(\s*=\s*)("([^"]*)"|'([^']*)'|([^\s>]+))/g,
       (attr, space: string, name: string, equals: string, _quoted, double: string | undefined, single: string | undefined, bare: string) => {
         const attribute = name.toLowerCase();
@@ -975,13 +979,14 @@ export function normalizeBodyImages(html: string, fileRoot: string): string {
           return attr;
         }
         const value = decodeHtmlEntities(double ?? single ?? bare);
-        const normalized = attribute === "src" ? normalizeImageUrl(value, fileRoot) : normalizeSrcset(value, fileRoot);
+        const maxDataBytes = isAudioTag || /^data:audio\//i.test(value) ? MAX_AUDIO_BYTES : MAX_IMAGE_BYTES;
+        const normalized = attribute === "src" ? normalizeImageUrl(value, fileRoot, maxDataBytes) : normalizeSrcset(value, fileRoot);
         return `${space}${name}${equals}"${escapeHtml(normalized)}"`;
       });
   });
 }
 
-function normalizeImageUrl(src: string, fileRoot: string): string {
+function normalizeImageUrl(src: string, fileRoot: string, maxDataBytes: number = MAX_IMAGE_BYTES): string {
   const value = src.trim();
   if (!value) {
     return value;
@@ -992,7 +997,7 @@ function normalizeImageUrl(src: string, fileRoot: string): string {
     const size = /;base64$/i.test(value.slice(0, comma))
       ? Math.floor((payload.length - (payload.match(/={1,2}$/)?.[0].length ?? 0)) * 3 / 4)
       : Buffer.byteLength(payload.replace(/%[\da-f]{2}/gi, "_"));
-    return size > MAX_IMAGE_BYTES ? "data:," : value;
+    return size > maxDataBytes ? "data:," : value;
   }
   if (/^[a-z][a-z\d+.-]*:/i.test(value)) {
     return value;
@@ -1152,10 +1157,14 @@ export function renderPrDetailsHtml(
     const prUrl = ${safeJsonForScript(processedDetails.url)};
     const EXPAND_ICON_SVG = ${safeJsonForScript(IMAGE_VIEWER_ICONS.expand)};
     const IMAGE_STRINGS = ${safeJsonForScript(imageStrings)};
+    const AUDIO_STRINGS = ${safeJsonForScript({ loadFailed: strings.audioLoadFailed, tooLarge: strings.audioTooLarge })};
     const composerText = document.getElementById("composer-text");
     const allButtons = Array.from(document.querySelectorAll("button")).filter((button) => !button.closest?.(".ghcc-lightbox"));
     const requestedImages = new WeakSet();
     const failingImages = new Map();
+    const requestedAudios = new WeakSet();
+    const failingAudios = new Map();
+    const audioObjectUrls = new Map();
 
     ${IMAGE_VIEWER_CONTROLLER_SCRIPT}
 
@@ -1565,7 +1574,10 @@ export function renderPrDetailsHtml(
       });
     }
 
-    document.addEventListener("error", (event) => resolveFailedImage(event.target), true);
+    document.addEventListener("error", (event) => {
+      resolveFailedImage(event.target);
+      resolveFailedAudio(event.target);
+    }, true);
     document.querySelectorAll(".timeline .box-body img").forEach((image) => {
       if (image.complete && image.naturalWidth === 0 && (image.currentSrc || image.getAttribute("src"))) {
         resolveFailedImage(image);
@@ -1575,6 +1587,111 @@ export function renderPrDetailsHtml(
         image.addEventListener("load", () => enhanceInlineImage(image), { once: true });
       }
     });
+
+    function revokeAudioUrl(audio) {
+      const existingUrl = audioObjectUrls.get(audio);
+      if (existingUrl && typeof URL !== "undefined") {
+        URL.revokeObjectURL(existingUrl);
+      }
+      audioObjectUrls.delete(audio);
+    }
+
+    function revokeAllAudioUrls() {
+      audioObjectUrls.forEach((objectUrl) => {
+        if (typeof URL !== "undefined") {
+          URL.revokeObjectURL(objectUrl);
+        }
+      });
+      audioObjectUrls.clear();
+    }
+
+    function showAudioFallback(audio, url, message) {
+      revokeAudioUrl(audio);
+      const placeholder = document.createElement("span");
+      placeholder.className = "image-fallback";
+      const link = document.createElement("a");
+      link.href = url || prUrl;
+      link.textContent = IMAGE_STRINGS.openGitHub;
+      placeholder.append((message || AUDIO_STRINGS.loadFailed) + " ", link);
+      const target = audio.closest?.(".ghcc-inline-audio") || audio;
+      target.replaceWith(placeholder);
+    }
+
+    function resolveFailedAudio(target) {
+      if (typeof HTMLAudioElement === "undefined" || !target) {
+        return;
+      }
+      const audio = target instanceof HTMLAudioElement ? target : target.closest?.("audio");
+      if (!audio || !audio.closest?.(".timeline .box-body") || requestedAudios.has(audio)) {
+        return;
+      }
+      const sourceEl = audio.querySelector?.("source[src]");
+      const src = audio.currentSrc || audio.getAttribute?.("src") || sourceEl?.getAttribute?.("src") || "";
+      if (!src) {
+        return;
+      }
+      requestedAudios.add(audio);
+      if (/^data:/i.test(src)) {
+        showAudioFallback(audio, prUrl, src === "data:," ? AUDIO_STRINGS.tooLarge : undefined);
+        return;
+      }
+      if (/^blob:/i.test(src)) {
+        showAudioFallback(audio, prUrl);
+        return;
+      }
+      const requestId = crypto.randomUUID();
+      failingAudios.set(requestId, audio);
+      vscodeApi.postMessage({ command: "resolveAudio", src, requestId });
+    }
+
+    function wireAudioElement(audio) {
+      if (typeof HTMLAudioElement === "undefined" || !(audio instanceof HTMLAudioElement)) {
+        return;
+      }
+      audio.addEventListener("play", () => {
+        document.querySelectorAll(".timeline .box-body audio").forEach((other) => {
+          if (other !== audio && !other.paused) {
+            other.pause();
+          }
+        });
+      });
+      if (audio.error) {
+        resolveFailedAudio(audio);
+      }
+    }
+
+    const AUDIO_LINK_EXT_RE = /\\.(?:ogg|oga|wav|mp3|flac|m4a|aac|opus)$/i;
+    if (typeof HTMLAudioElement !== "undefined" && typeof URL !== "undefined") {
+      document.querySelectorAll(".timeline .box-body a[href]").forEach((anchor) => {
+        if (anchor.closest?.("pre, code, audio, .ghcc-inline-audio") || anchor.querySelector?.("img, audio")) {
+          return;
+        }
+        const href = anchor.getAttribute?.("href") || "";
+        let parsedUrl;
+        try {
+          parsedUrl = new URL(href);
+        } catch {
+          return;
+        }
+        if (parsedUrl.protocol !== "https:" || !AUDIO_LINK_EXT_RE.test(parsedUrl.pathname)) {
+          return;
+        }
+        if (anchor.nextElementSibling?.classList?.contains?.("ghcc-inline-audio")) {
+          return;
+        }
+        const wrap = document.createElement("span");
+        wrap.className = "ghcc-inline-audio";
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.preload = "none";
+        audio.src = parsedUrl.href;
+        wrap.appendChild(audio);
+        anchor.parentNode?.insertBefore(wrap, anchor.nextSibling);
+      });
+      document.querySelectorAll(".timeline .box-body audio").forEach(wireAudioElement);
+      window.addEventListener?.("pagehide", revokeAllAudioUrls);
+      window.addEventListener?.("unload", revokeAllAudioUrls);
+    }
 
     // reenable must restore exactly what send froze: buttons rendered disabled by design
     // (brief pending/done) stay disabled when a confirmation is cancelled or a mutation fails
@@ -1703,6 +1820,30 @@ export function renderPrDetailsHtml(
         if (image.complete && image.naturalWidth > 0) {
           enhanceInlineImage(image);
         }
+        return;
+      }
+      if (event.data?.command === "audioResolved") {
+        const { requestId, base64, mime, url, message } = event.data;
+        const audio = failingAudios.get(requestId);
+        failingAudios.delete(requestId);
+        if (!audio?.isConnected) {
+          return;
+        }
+        if (!base64 || !mime || typeof URL === "undefined") {
+          showAudioFallback(audio, url, message);
+          return;
+        }
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        const objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        revokeAudioUrl(audio);
+        audioObjectUrls.set(audio, objectUrl);
+        audio.querySelectorAll?.("source").forEach((source) => source.remove());
+        audio.addEventListener("error", () => showAudioFallback(audio, url), { once: true });
+        audio.src = objectUrl;
         return;
       }
       if (event.data && event.data.command === "reenable") {

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { audioMimeType } from "../core/audioMedia";
 import { imageMimeType } from "../review/PrImagePreview";
 import type { EditDraftStore, IEditFileEntry } from "./EditDraftStore";
 import {
@@ -38,7 +39,7 @@ export function fromEditUri(uri: vscode.Uri): IEditFileRef {
 }
 
 export function isBinaryOrImagePath(path: string): boolean {
-  if (imageMimeType(path)) {
+  if (imageMimeType(path) || audioMimeType(path)) {
     return true;
   }
   const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? "";

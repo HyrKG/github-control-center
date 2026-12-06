@@ -27,6 +27,9 @@ export function createPrDetailsStrings() {
   return {
     lang: prDetailsLanguage(),
     imageViewer: createImageViewerStrings(),
+    audioLoadFailed: vscode.l10n.t("Could not load this audio file."),
+    audioTooLarge: vscode.l10n.t("The audio file exceeds the 20 MB preview limit."),
+    audioLfs: vscode.l10n.t("This audio file is stored in Git LFS and cannot be previewed inline."),
     today: vscode.l10n.t("today"),
     yesterday: vscode.l10n.t("yesterday"),
     briefDone: vscode.l10n.t("Already summarized — new commits re-enable it"),
@@ -130,6 +133,8 @@ export function createDetailsSessionStrings() {
     readyForReview: vscode.l10n.t("Ready for review"),
     needsComment: vscode.l10n.t("Request changes needs a comment explaining what to change."),
     forkCheckoutUnavailable: vscode.l10n.t("Checkout of cross-fork PRs is not supported. Open the PR on GitHub instead."),
+    audioTooLarge: vscode.l10n.t("The audio file exceeds the 20 MB preview limit."),
+    audioLfs: vscode.l10n.t("This audio file is stored in Git LFS and cannot be previewed inline."),
     loadFailed: (error: string) => vscode.l10n.t("Failed to load pull request details: {0}", error),
     actionFailed: (action: string, error: string) => vscode.l10n.t("{0} failed: {1}", action, error),
     confirmSubmit: (title: string) => vscode.l10n.t("Submit review with your draft comments: \"{0}\"?", title),

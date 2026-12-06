@@ -105,9 +105,14 @@ export function formatImageBytes(bytes: number): string {
   return `${sign}${(abs / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export type IChangeTypeStrings = Pick<
+  IImageViewerStrings,
+  "statusAdded" | "statusModified" | "statusDeleted" | "statusRenamed" | "statusCopied" | "statusChanged"
+>;
+
 export function changeTypeStatus(
   changeType: FileChangeType,
-  strings: IImageViewerStrings = DEFAULT_IMAGE_VIEWER_STRINGS,
+  strings: IChangeTypeStrings = DEFAULT_IMAGE_VIEWER_STRINGS,
 ): { css: string; label: string } {
   switch (changeType) {
     case "ADDED":

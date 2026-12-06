@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chineseBundle, setTestLocale } from "./core/localizationTestUtils";
-import type { IPullRequest, IReviewThreadsSnapshot } from "./core/types";
+import { MAX_AUDIO_BYTES, type IPullRequest, type IReviewThreadsSnapshot } from "./core/types";
 import { activate } from "./extension";
 import * as github from "./github/github";
 import * as githubEditApi from "./edit/githubEditApi";
@@ -795,6 +795,111 @@ describe("localized extension actions", () => {
     await expect(provider.provideTextDocumentContent(uri, {} as vscode.CancellationToken)).resolves.toBe("account B secret");
     expect(github.fetchFileContent).toHaveBeenCalledTimes(2);
     expect(github.fetchFileContent).toHaveBeenLastCalledWith("token-b", shaPr.repo, "src/secret.ts", headSha);
+  });
+
+  it("opens audio files in PrAudioPreview using fork headRepo, respects openTextDiff, shares SHA cache, and clears on session change", async () => {
+    const headSha = "e".repeat(40);
+    const baseSha = "f".repeat(40);
+    const forkPr: IPullRequest = {
+      ...pr,
+      id: "p-audio",
+      headRepo: "contributor/fork",
+      baseRefOid: baseSha,
+      headRefOid: headSha,
+    };
+    const oggBytes = Buffer.from("OggS-audio");
+    vi.mocked(github.fetchFileBytes).mockResolvedValue({ bytes: oggBytes, contentType: "audio/ogg" });
+    vi.mocked(github.fetchPrDetails).mockResolvedValue({
+      number: forkPr.number,
+      title: forkPr.title,
+      url: forkPr.url,
+      repo: forkPr.repo,
+      author: forkPr.author,
+      authorAvatarUrl: "",
+      state: "OPEN",
+      isDraft: false,
+      createdAt: forkPr.createdAt,
+      bodyHtml: "<p>Audio</p>",
+      baseRefName: "main",
+      headRefName: forkPr.headRefName,
+      headRepo: "contributor/fork",
+      headRefOid: headSha,
+      isBehindBase: false,
+      commitsCount: 1,
+      changedFiles: 1,
+      additions: 0,
+      deletions: 0,
+      labels: [],
+      mergeable: "MERGEABLE",
+      mergeMethods: ["SQUASH"],
+      reviewDecision: null,
+      viewerDidAuthor: false,
+      canApprove: true,
+      pendingReviewCommentCount: null,
+      reviewers: [],
+      checks: [],
+      checksTotal: 0,
+      timeline: [],
+      timelineTruncated: false,
+    });
+
+    await runCommand("openFileDiff", {
+      pr: forkPr,
+      file: { path: "assets/sounds/hit.ogg", changeType: "MODIFIED", additions: 0, deletions: 0, viewedState: "UNVIEWED" },
+      kind: "file",
+    });
+
+    await vi.waitFor(() => expect(github.fetchFileBytes).toHaveBeenCalledTimes(2));
+    expect(github.fetchFileBytes).toHaveBeenNthCalledWith(1, "token", "acme/repo", "assets/sounds/hit.ogg", baseSha, undefined, MAX_AUDIO_BYTES);
+    expect(github.fetchFileBytes).toHaveBeenNthCalledWith(2, "token", "contributor/fork", "assets/sounds/hit.ogg", headSha, undefined, MAX_AUDIO_BYTES);
+    const audioPanels = host.webviewPanels.filter((p) => p.viewType === "githubControlCenter.prAudioPreview");
+    expect(audioPanels).toHaveLength(1);
+    await vi.waitFor(() => expect(audioPanels[0].webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      command: "state",
+      snapshot: expect.objectContaining({
+        sides: expect.arrayContaining([
+          expect.objectContaining({ side: "head", status: "ready", mime: "audio/ogg" }),
+        ]),
+      }),
+    })));
+
+    // openTextDiff forces vscode.diff even for audio files
+    host.commands.executeCommand.mockClear();
+    await runCommand("openTextDiff", {
+      pr: forkPr,
+      file: { path: "assets/sounds/hit.ogg", changeType: "MODIFIED", additions: 0, deletions: 0, viewedState: "UNVIEWED" },
+      kind: "file",
+    });
+    expect(host.commands.executeCommand).toHaveBeenCalledWith(
+      "vscode.diff",
+      expect.objectContaining({ scheme: "ghcc-pr" }),
+      expect.objectContaining({ scheme: "ghcc-pr" }),
+      expect.any(String),
+      { preview: true },
+    );
+
+    // Resolving the same 40-char SHA audio in PR details hits the shared bounded cache (0 extra fetchFileBytes)
+    await runCommand("openPrDetails", forkPr);
+    const detailsPanel = host.webviewPanels.find((p) => p.viewType === "githubControlCenter.prDetails")!;
+    detailsPanel.webview.postMessage.mockClear();
+    detailsPanel.webview.emitMessage({
+      command: "resolveAudio",
+      requestId: "audio-cache-hit",
+      src: `https://github.com/contributor/fork/blob/${headSha}/assets/sounds/hit.ogg`,
+    });
+    await vi.waitFor(() => expect(detailsPanel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      command: "audioResolved",
+      requestId: "audio-cache-hit",
+      mime: "audio/ogg",
+      base64: oggBytes.toString("base64"),
+    })));
+    expect(github.fetchFileBytes).toHaveBeenCalledTimes(2);
+
+    // Session switch clears open PrAudioPreview panels and cache
+    const disposeSpy = vi.spyOn(audioPanels[0], "dispose");
+    vi.mocked(github.getSession).mockResolvedValue({ id: "acct-2", accessToken: "token-2" } as vscode.AuthenticationSession);
+    host.emitSessionsChange("github");
+    expect(disposeSpy).toHaveBeenCalledOnce();
   });
 
   it("discards in-flight old-account poll responses after a GitHub session switch and refreshes the new account", async () => {

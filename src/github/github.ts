@@ -437,8 +437,19 @@ export function fileContentsPath(repo: string, path: string, ref: string): strin
 }
 
 export class FileTooLargeError extends LocalizedError {
-  constructor() {
-    super("The image exceeds the 10 MB preview limit.", vscode.l10n.t("The image exceeds the 10 MB preview limit."));
+  readonly maxBytes: number;
+  constructor(maxBytes: number = MAX_IMAGE_BYTES) {
+    const limitMb = Math.round(maxBytes / (1024 * 1024));
+    const isDefaultImageLimit = maxBytes === MAX_IMAGE_BYTES;
+    super(
+      isDefaultImageLimit
+        ? "The image exceeds the 10 MB preview limit."
+        : `The file exceeds the ${limitMb} MB preview limit.`,
+      isDefaultImageLimit
+        ? vscode.l10n.t("The image exceeds the 10 MB preview limit.")
+        : vscode.l10n.t("The file exceeds the {0} MB preview limit.", limitMb),
+    );
+    this.maxBytes = maxBytes;
   }
 }
 
@@ -447,11 +458,18 @@ export interface IFileBytes {
   contentType: string | null;
 }
 
-export async function fetchFileBytes(token: string, repo: string, path: string, ref: string, signal?: AbortSignal): Promise<IFileBytes> {
+export async function fetchFileBytes(
+  token: string,
+  repo: string,
+  path: string,
+  ref: string,
+  signal?: AbortSignal,
+  maxBytes: number = MAX_IMAGE_BYTES,
+): Promise<IFileBytes> {
   const response = await getRest(token, fileContentsPath(repo, path, ref), "application/vnd.github.raw+json", "error", signal);
-  if (Number(response.headers.get("content-length")) > MAX_IMAGE_BYTES) {
+  if (Number(response.headers.get("content-length")) > maxBytes) {
     await response.body?.cancel().catch(() => {});
-    throw new FileTooLargeError();
+    throw new FileTooLargeError(maxBytes);
   }
   // Bound the actual stream too: the length header can be absent or describe compressed bytes.
   const reader = response.body?.getReader();
@@ -465,9 +483,9 @@ export async function fetchFileBytes(token: string, repo: string, path: string, 
           break;
         }
         size += value.byteLength;
-        if (size > MAX_IMAGE_BYTES) {
+        if (size > maxBytes) {
           await reader.cancel().catch(() => {});
-          throw new FileTooLargeError();
+          throw new FileTooLargeError(maxBytes);
         }
         chunks.push(value);
       }
