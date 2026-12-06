@@ -381,11 +381,156 @@ export const IMAGE_VIEWER_SHARED_CSS = `
   }
 `;
 
-export const IMAGE_VIEWER_CONTROLLER_SCRIPT = `
-  const GHCC_MIN_SCALE = 0.1;
-  const GHCC_MAX_SCALE = 16;
-  const GHCC_DRAG_THRESHOLD = 4;
+export const MEDIA_PREVIEW_BASE_CSS = `
+  :root {
+    --gr-green: var(--vscode-charts-green, #2ea043);
+    --gr-red: var(--vscode-charts-red, #f85149);
+    --gr-purple: var(--vscode-charts-purple, #8957e5);
+    --gr-yellow: var(--vscode-charts-yellow, #d0a215);
+    --gr-muted: var(--vscode-descriptionForeground, #9d9d9d);
+    --gr-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+    --gr-box-bg: var(--vscode-editorWidget-background, #232325);
+    --gr-mono: var(--vscode-editor-font-family, monospace);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--vscode-font-family);
+    font-size: 13px;
+    color: var(--vscode-foreground);
+    background: var(--vscode-editor-background);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--vscode-textLink-foreground); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  a:focus-visible, button:focus-visible, input:focus-visible, [tabindex]:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 1px;
+  }
+  .side-dot { border-radius: 50%; flex-shrink: 0; }
+  .pr-img-app, .pr-audio-app {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .pr-img-toolbar, .pr-audio-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--ghcc-surface-elevated);
+    border-bottom: 1px solid var(--gr-border);
+    user-select: none;
+    min-width: 0;
+  }
+  .pr-img-meta, .pr-audio-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .pr-img-path, .pr-audio-path {
+    font-family: var(--gr-mono);
+    font-size: 12px;
+    color: var(--vscode-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .pr-img-stats, .pr-audio-stats {
+    font-family: var(--gr-mono);
+    font-size: 11px;
+    color: var(--gr-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .pane-head, .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--ghcc-surface-elevated);
+    border-bottom: 1px solid var(--gr-border);
+    user-select: none;
+    min-width: 0;
+  }
+  .pane-head-left, .card-head-left {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .pane-side-name, .card-side-name {
+    font-weight: 600;
+    color: var(--vscode-foreground);
+    white-space: nowrap;
+  }
+  .pane-head-right, .card-head-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--gr-muted);
+    font-family: var(--gr-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pane-ext-link, .card-ext-link {
+    color: var(--gr-muted);
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .pane-ext-link:hover, .card-ext-link:hover {
+    color: var(--vscode-textLink-foreground);
+    background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
+    text-decoration: none;
+  }
+  .pane-ext-link svg, .card-ext-link svg { width: 13px; height: 13px; }
+  .state-card {
+    max-width: 340px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    text-align: center;
+  }
+  .state-card svg { width: 24px; height: 24px; color: var(--gr-muted); }
+  .state-card.error svg { color: var(--gr-red); }
+  .state-card.warn svg { color: var(--gr-yellow); }
+  .state-title { font-size: 13px; font-weight: 500; color: var(--vscode-foreground); margin: 0; }
+  .state-action {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 4px;
+    background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.25));
+    color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-decoration: none;
+  }
+  .state-action:hover {
+    background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.35));
+    text-decoration: none;
+  }
+  @keyframes ghcc-spin { to { transform: rotate(360deg); } }
+  .ghcc-spinner {
+    width: 20px;
+    height: 20px;
+    border: 2px solid var(--gr-border);
+    border-top-color: var(--vscode-focusBorder, #007fd4);
+    border-radius: 50%;
+    animation: ghcc-spin 0.8s linear infinite;
+  }
+`;
 
+export const FORMAT_BYTES_SCRIPT = `
   function formatImageBytes(bytes) {
     if (bytes == null || Number.isNaN(bytes)) {
       return "";
@@ -400,6 +545,82 @@ export const IMAGE_VIEWER_CONTROLLER_SCRIPT = `
     }
     return sign + (abs / (1024 * 1024)).toFixed(2) + " MB";
   }
+`;
+
+export const DECODE_BASE64_SCRIPT = `
+  function decodeBase64Bytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+`;
+
+export const MEDIA_PREVIEW_HELPERS_SCRIPT = `
+  function el(tag, className, props, children) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (props) {
+      Object.keys(props).forEach((k) => {
+        if (k.startsWith("aria-") || k === "role") {
+          node.setAttribute(k, props[k]);
+        } else {
+          node[k] = props[k];
+        }
+      });
+    }
+    if (children) {
+      node.append(...children);
+    }
+    return node;
+  }
+
+  function changeTypeBadge(changeType, strings) {
+    const map = {
+      ADDED: ["added", strings.statusAdded],
+      MODIFIED: ["modified", strings.statusModified],
+      DELETED: ["deleted", strings.statusDeleted],
+      RENAMED: ["renamed", strings.statusRenamed],
+      COPIED: ["copied", strings.statusCopied],
+      CHANGED: ["changed", strings.statusChanged],
+    };
+    return map[changeType] || map.MODIFIED;
+  }
+
+  function syncToolbarMeta(snapshot, preferredSide, strings, pillEl, pathEl, githubLink) {
+    const status = changeTypeBadge(snapshot.changeType, strings);
+    pillEl.className = "ghcc-pill " + status[0];
+    pillEl.textContent = status[1];
+    pathEl.textContent = snapshot.displayPath;
+    pathEl.title = snapshot.displayPath;
+    githubLink.href = preferredSide?.url || "#";
+  }
+
+  function createMediaStateCard(status, message, url, strings, alertIcon) {
+    const card = el("div", "state-card" + (status === "error" ? " error" : status === "toolarge" || status === "lfs" ? " warn" : ""));
+    if (status === "loading") {
+      card.append(el("div", "ghcc-spinner"), el("p", "state-title", { textContent: message || strings.loading }));
+    } else {
+      const iconHolder = el("span", "", { innerHTML: alertIcon });
+      card.append(iconHolder.firstElementChild || iconHolder, el("p", "state-title", { textContent: message || strings.loadFailed }));
+      if (url && /^https?:\\/\\//i.test(url)) {
+        card.append(el("a", "state-action", { href: url, target: "_blank", rel: "noreferrer", textContent: strings.openGitHub + " ↗" }));
+      }
+    }
+    return el("div", "state-empty", null, [card]);
+  }
+`;
+
+export const IMAGE_VIEWER_CONTROLLER_SCRIPT = `
+  const GHCC_MIN_SCALE = 0.1;
+  const GHCC_MAX_SCALE = 16;
+  const GHCC_DRAG_THRESHOLD = 4;
+
+  ${FORMAT_BYTES_SCRIPT}
 
   function computeFitScale(vw, vh, nw, nh) {
     if (!vw || !vh || !nw || !nh) {

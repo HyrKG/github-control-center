@@ -162,6 +162,12 @@ describe("PrAudioPreview", () => {
       expect.objectContaining({ status: "unsupported", message: "此文件暂无可预览的音频格式。" }),
       expect.objectContaining({ status: "error", message: "无法加载此音频文件：GitHub REST request failed with status 404" }),
     ]);
+
+    // P2 #2: re-opening the same revision when a side ended in error must retry fetching
+    read.mockResolvedValue(oggFile);
+    await preview.open({ ...change, right: { ...right, sha: "head-2" } });
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(lastSnapshot(panel).sides.every((s) => s.status === "ready")).toBe(true);
   });
 
   it("reuses panels, ignores stale push results, clears on dispose, and escapes hostile filenames", async () => {
@@ -240,9 +246,11 @@ describe("PrAudioPreview client script", () => {
       }
     }
 
+    innerHTMLWrites = 0;
     get innerHTML() { return this._innerHTML; }
     set innerHTML(val: string) {
       this._innerHTML = val;
+      this.innerHTMLWrites += 1;
       if (val && this.tagName === "SPAN") {
         this.firstElementChild = new MockNode("SVG");
       }
@@ -280,8 +288,17 @@ describe("PrAudioPreview client script", () => {
     emit(ev: string, payload: Record<string, unknown> = {}) {
       for (const fn of this.listeners.get(ev) ?? []) { fn(payload); }
     }
-    closest(selector: string) {
-      return selector.includes(this.tagName.toLowerCase()) ? this : null;
+    closest(selector: string): MockNode | null {
+      const candidates = selector.split(",").map((part) => part.trim());
+      for (const candidate of candidates) {
+        if (candidate === "input:not([type='range'])") {
+          if (this.tagName === "INPUT" && this.type !== "range") { return this; }
+          continue;
+        }
+        if (candidate.startsWith(".") && this.className.split(/\s+/).includes(candidate.slice(1))) { return this; }
+        if (!candidate.startsWith(".") && this.tagName.toLowerCase() === candidate.toLowerCase()) { return this; }
+      }
+      return this.parentNode?.closest(selector) ?? null;
     }
     getBoundingClientRect() { return { left: 0, top: 0, width: 480, height: 112 }; }
     setPointerCapture = vi.fn();
@@ -308,6 +325,7 @@ describe("PrAudioPreview client script", () => {
     removeAttribute = vi.fn((attr: string) => {
       if (attr === "src") { this.src = ""; }
     });
+    load = vi.fn();
     constructor() { super("AUDIO"); }
   }
 
@@ -328,7 +346,10 @@ describe("PrAudioPreview client script", () => {
     return out;
   }
 
-  function mountVm(decodeImpl: () => Promise<unknown>) {
+  function mountVm(
+    decodeImpl: () => Promise<unknown>,
+    opts?: { throwAudioCtx?: boolean; throwAtob?: boolean },
+  ) {
     const stageEl = new MockNode("MAIN");
     const byId: Record<string, MockNode> = {
       "a-stage": stageEl,
@@ -342,9 +363,26 @@ describe("PrAudioPreview client script", () => {
     const createdUrls: string[] = [];
     const revokedUrls: string[] = [];
     let urlSeq = 0;
+    let rafSeq = 0;
+    const rafCallbacks = new Map<number, () => void>();
     const postMessage = vi.fn();
     const closeAudioCtx = vi.fn().mockResolvedValue(undefined);
     const decodeAudioData = vi.fn(decodeImpl);
+    const getComputedStyleSpy = vi.fn(() => ({ getPropertyValue: () => "#2ea043" }));
+    const disconnectThemeObserver = vi.fn();
+    let onThemeMutate: (() => void) | null = null;
+    class MockMutationObserver {
+      constructor(cb: () => void) { onThemeMutate = cb; }
+      observe = vi.fn();
+      disconnect = disconnectThemeObserver;
+    }
+    class MockAudioContext {
+      decodeAudioData = decodeAudioData;
+      close = closeAudioCtx;
+      constructor() {
+        if (opts?.throwAudioCtx) { throw new Error("audio hardware unavailable"); }
+      }
+    }
 
     const html = renderAudioPreviewHtml({
       revision: "rev-1",
@@ -360,17 +398,25 @@ describe("PrAudioPreview client script", () => {
 
     runInNewContext(script, {
       acquireVsCodeApi: () => ({ postMessage }),
-      atob: (b64: string) => Buffer.from(b64, "base64").toString("binary"),
+      atob: (b64: string) => {
+        if (opts?.throwAtob) { throw new Error("InvalidCharacterError"); }
+        return Buffer.from(b64, "base64").toString("binary");
+      },
       Blob: class MockBlob { constructor(public parts: unknown[], public opts: { type?: string }) {} },
       URL: {
         createObjectURL: () => { const u = `blob:test/${++urlSeq}`; createdUrls.push(u); return u; },
         revokeObjectURL: (u: string) => { revokedUrls.push(u); },
       },
-      AudioContext: class { decodeAudioData = decodeAudioData; close = closeAudioCtx; },
+      AudioContext: MockAudioContext,
+      MutationObserver: MockMutationObserver,
       ResizeObserver: class { observe = vi.fn(); disconnect = vi.fn(); },
-      getComputedStyle: () => ({ getPropertyValue: () => "#2ea043" }),
-      requestAnimationFrame: () => 1,
-      cancelAnimationFrame: vi.fn(),
+      getComputedStyle: getComputedStyleSpy,
+      requestAnimationFrame: (cb: () => void) => {
+        const id = ++rafSeq;
+        rafCallbacks.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id: number) => { rafCallbacks.delete(id); },
       document: {
         documentElement: {},
         body: {},
@@ -388,7 +434,7 @@ describe("PrAudioPreview client script", () => {
         },
       },
       window: {
-        AudioContext: class { decodeAudioData = decodeAudioData; close = closeAudioCtx; },
+        AudioContext: MockAudioContext,
         devicePixelRatio: 2,
         addEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
           const list = winListeners.get(ev) ?? [];
@@ -407,7 +453,17 @@ describe("PrAudioPreview client script", () => {
     const emitPagehide = () => {
       for (const fn of winListeners.get("pagehide") ?? []) { fn({}); }
     };
-    return { stageEl, byId, postMessage, createdUrls, revokedUrls, closeAudioCtx, decodeAudioData, emitState, emitKey, emitPagehide };
+    const flushRaf = () => {
+      const pending = [...rafCallbacks.entries()];
+      rafCallbacks.clear();
+      for (const [, cb] of pending) { cb(); }
+    };
+    const triggerThemeChange = () => { onThemeMutate?.(); };
+    return {
+      stageEl, byId, postMessage, createdUrls, revokedUrls, closeAudioCtx, decodeAudioData,
+      getComputedStyleSpy, disconnectThemeObserver, flushRaf, triggerThemeChange,
+      emitState, emitKey, emitPagehide, MockNodeRef: MockNode,
+    };
   }
 
   it("handles Blob URLs, A/B exclusive playback, waveform seek, loop/speed/volume/Space, and pagehide cleanup", async () => {
@@ -486,33 +542,161 @@ describe("PrAudioPreview client script", () => {
     expect(vm.closeAudioCtx).toHaveBeenCalledOnce();
   });
 
-  it("degrades gracefully to native player on decodeAudioData failure and revokes URL on audio playback error", async () => {
-    const vm = mountVm(async () => { throw new Error("unsupported codec"); });
+  it("avoids per-frame playBtn innerHTML rebuilds and getComputedStyle reads, caches theme changes via MutationObserver, and guards Space keys", async () => {
+    const vm = mountVm(async () => ({
+      duration: 2.5, sampleRate: 48000, numberOfChannels: 1, length: 4,
+      getChannelData: () => new Float32Array([0.1, -0.6, 0.4, -0.2]),
+    }));
+    expect(vm.getComputedStyleSpy).toHaveBeenCalledOnce();
+
     vm.emitState({
-      revision: "rev-2",
-      changeType: "ADDED",
-      displayPath: "sfx/exotic.opus",
+      revision: "rev-1",
+      changeType: "MODIFIED",
+      displayPath: "sfx/hit.wav",
       isRenamed: false,
       sides: [
-        { side: "head", label: "Head", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/head/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus").toString("base64"), mime: "audio/opus", format: "OPUS", size: 512 },
+        { side: "head", label: "Head", path: "sfx/hit.wav", url: "https://github.com/acme/repo/blob/head/sfx/hit.wav", status: "ready", base64: Buffer.from("head-wav").toString("base64"), mime: "audio/wav", format: "WAV", size: 3072 },
       ],
     });
     await new Promise((r) => setTimeout(r, 10));
 
-    const waveWrap = findAll(vm.stageEl, (n) => n.className.includes("wave-wrap"))[0];
-    const fallbackNote = findAll(vm.stageEl, (n) => n.className.includes("wave-fallback"))[0];
+    const playBtn = findAll(vm.stageEl, (n) => n.className.includes("play-btn"))[0];
+    const volSlider = findAll(vm.stageEl, (n) => n.className.includes("vol-slider"))[0];
     const audio = findAll(vm.stageEl, (n) => n instanceof MockAudioNode)[0] as MockAudioNode;
 
-    expect(waveWrap.hidden).toBe(true);
-    expect(fallbackNote.hidden).toBe(false);
-    expect(audio.hidden).toBe(false);
-    expect(audio.controls).toBe(true);
-    expect(vm.decodeAudioData).toHaveBeenCalledOnce();
+    // P1 #3: playing across 5 rAF frames writes playBtn.innerHTML only on state transition, never per-frame; getComputedStyle stays at 1
+    const writesBeforePlay = playBtn.innerHTMLWrites;
+    playBtn.emit("click");
+    await Promise.resolve();
+    expect(playBtn.innerHTMLWrites).toBe(writesBeforePlay + 1);
 
-    // Audio playback error revokes objectUrl and shows error box with GitHub link
-    audio.emit("error");
-    expect(vm.revokedUrls).toEqual(["blob:test/1"]);
-    const stateTitles = findAll(vm.stageEl, (n) => n.className.includes("state-title"));
-    expect(stateTitles[0].textContent).toBe("This audio format could not be decoded or played.");
+    for (let f = 1; f <= 5; f++) {
+      audio.currentTime = f * 0.2;
+      vm.flushRaf();
+    }
+    expect(playBtn.innerHTMLWrites).toBe(writesBeforePlay + 1);
+    expect(vm.getComputedStyleSpy).toHaveBeenCalledOnce();
+
+    // Theme class mutation refreshes theme cache once and redraws
+    vm.triggerThemeChange();
+    expect(vm.getComputedStyleSpy).toHaveBeenCalledTimes(2);
+
+    // P1 #1 Space guards: repeat, <audio>, descendant of <button>, and text <input> are ignored; <input type="range"> toggles playback
+    const childSpan = new MockNode("SPAN");
+    childSpan.parentNode = playBtn;
+    const textInput = new MockNode("INPUT");
+    textInput.type = "text";
+
+    const repeatEvt = { code: "Space", key: " ", repeat: true, target: null, preventDefault: vi.fn() };
+    const audioEvt = { code: "Space", key: " ", target: audio, preventDefault: vi.fn() };
+    const btnChildEvt = { code: "Space", key: " ", target: childSpan, preventDefault: vi.fn() };
+    const textEvt = { code: "Space", key: " ", target: textInput, preventDefault: vi.fn() };
+    [repeatEvt, audioEvt, btnChildEvt, textEvt].forEach((ev) => {
+      vm.emitKey(ev);
+      expect(ev.preventDefault).not.toHaveBeenCalled();
+    });
+    expect(audio.paused).toBe(false);
+
+    const sliderEvt = { code: "Space", key: " ", target: volSlider, preventDefault: vi.fn() };
+    vm.emitKey(sliderEvt);
+    expect(sliderEvt.preventDefault).toHaveBeenCalledOnce();
+    expect(audio.paused).toBe(true);
+    expect(playBtn.innerHTMLWrites).toBe(writesBeforePlay + 2);
+
+    vm.emitPagehide();
+    expect(vm.disconnectThemeObserver).toHaveBeenCalledOnce();
+  });
+
+  it("degrades to native player hiding custom controls, pauses other native tracks, ignores stale events/decode, and handles AudioContext/atob errors", async () => {
+    let resolveLateDecode!: (v: unknown) => void;
+    const decodePromise = new Promise((r) => { resolveLateDecode = r; });
+    const vm = mountVm(() => decodePromise);
+    vm.emitState({
+      revision: "rev-2",
+      changeType: "MODIFIED",
+      displayPath: "sfx/exotic.opus",
+      isRenamed: false,
+      sides: [
+        { side: "base", label: "Base", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/base/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-b").toString("base64"), mime: "audio/opus", format: "OPUS", size: 400 },
+        { side: "head", label: "Head", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/head/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-h").toString("base64"), mime: "audio/opus", format: "OPUS", size: 512 },
+      ],
+    });
+
+    // Reject decode -> P1 #1 native fallback hides BOTH waveWrap and custom controls
+    const vmFail = mountVm(async () => { throw new Error("unsupported codec"); });
+    vmFail.emitState({
+      revision: "rev-2",
+      changeType: "MODIFIED",
+      displayPath: "sfx/exotic.opus",
+      isRenamed: false,
+      sides: [
+        { side: "base", label: "Base", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/base/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-b").toString("base64"), mime: "audio/opus", format: "OPUS", size: 400 },
+        { side: "head", label: "Head", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/head/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-h").toString("base64"), mime: "audio/opus", format: "OPUS", size: 512 },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const waveWraps = findAll(vmFail.stageEl, (n) => n.className.includes("wave-wrap"));
+    const controlsRows = findAll(vmFail.stageEl, (n) => n.className.includes("controls-row"));
+    const fallbackNotes = findAll(vmFail.stageEl, (n) => n.className.includes("wave-fallback"));
+    const audios = findAll(vmFail.stageEl, (n) => n instanceof MockAudioNode) as MockAudioNode[];
+
+    expect(waveWraps[0].hidden).toBe(true);
+    expect(controlsRows[0].hidden).toBe(true);
+    expect(fallbackNotes[0].hidden).toBe(false);
+    expect(audios[0].hidden).toBe(false);
+    expect(audios[0].controls).toBe(true);
+
+    // P1 #1 native fallback maintains A/B mutual exclusion when native <audio> plays
+    audios[0].paused = false;
+    audios[0].emit("play");
+    audios[1].paused = false;
+    audios[1].emit("play");
+    expect(audios[0].pause).toHaveBeenCalledOnce();
+
+    // P1 #2: playback error calls audio.load(), revokes URL, nulls entry.audio so Space & stale events are ignored
+    const deadHeadAudio = audios[1];
+    deadHeadAudio.emit("error");
+    expect(deadHeadAudio.load).toHaveBeenCalledOnce();
+    expect(vmFail.revokedUrls).toEqual(["blob:test/2"]);
+    vmFail.emitKey({ code: "Space", key: " ", target: null, preventDefault: vi.fn() });
+    expect(deadHeadAudio.play).not.toHaveBeenCalled();
+    deadHeadAudio.emit("timeupdate");
+    deadHeadAudio.emit("play");
+    expect(findAll(vmFail.stageEl, (n) => n.className.includes("state-title"))[0].textContent).toBe("This audio format could not be decoded or played.");
+
+    // Late decode resolution after switching revision must be dropped cleanly
+    vm.emitState({
+      revision: "rev-3",
+      changeType: "ADDED",
+      displayPath: "sfx/new.wav",
+      isRenamed: false,
+      sides: [{ side: "head", label: "Head", path: "sfx/new.wav", url: "https://github.com/acme/repo/blob/head/sfx/new.wav", status: "loading" }],
+    });
+    resolveLateDecode({ duration: 9, sampleRate: 44100, numberOfChannels: 1, length: 4, getChannelData: () => new Float32Array(4) });
+    await Promise.resolve();
+    expect(findAll(vm.stageEl, (n) => n instanceof MockAudioNode)).toHaveLength(0);
+
+    // P2 #3: throwing AudioContext constructor falls back cleanly to native player; invalid base64 shows error state
+    const vmCtxThrow = mountVm(async () => ({}), { throwAudioCtx: true });
+    vmCtxThrow.emitState({
+      revision: "rev-4",
+      changeType: "ADDED",
+      displayPath: "sfx/no-ctx.wav",
+      isRenamed: false,
+      sides: [{ side: "head", label: "Head", path: "sfx/no-ctx.wav", url: "https://github.com/acme/repo/blob/head/sfx/no-ctx.wav", status: "ready", base64: Buffer.from("ok").toString("base64"), mime: "audio/wav", format: "WAV", size: 12 }],
+    });
+    expect(findAll(vmCtxThrow.stageEl, (n) => n.className.includes("controls-row"))[0].hidden).toBe(true);
+    expect((findAll(vmCtxThrow.stageEl, (n) => n instanceof MockAudioNode)[0] as MockAudioNode).controls).toBe(true);
+
+    const vmBadB64 = mountVm(async () => ({}), { throwAtob: true });
+    expect(() => vmBadB64.emitState({
+      revision: "rev-5",
+      changeType: "ADDED",
+      displayPath: "sfx/bad-b64.wav",
+      isRenamed: false,
+      sides: [{ side: "head", label: "Head", path: "sfx/bad-b64.wav", url: "https://github.com/acme/repo/blob/head/sfx/bad-b64.wav", status: "ready", base64: "!!bad!!", mime: "audio/wav", format: "WAV", size: 12 }],
+    })).not.toThrow();
+    expect(findAll(vmBadB64.stageEl, (n) => n.className.includes("state-title"))[0].textContent).toBe("This audio format could not be decoded or played.");
   });
 });

@@ -885,28 +885,50 @@ describe("conversation images", () => {
     expect(html).not.toContain("data:image/png;base64,AAAA");
   });
 
-  it("normalizes relative <audio> sources, honors 20 MB limit for audio data URIs, and enhances direct audio links with lazy mutual-exclusive players", () => {
+  it("normalizes relative <audio> sources, honors 20 MB limit for audio data URIs, and handles multi-source/corrupt fallbacks cleanly", () => {
+    const elevenMb = "B".repeat(Math.ceil((11 * 1024 * 1024) * 4 / 3));
+    const overTwentyMb = "A".repeat(Math.ceil((20 * 1024 * 1024 + 1) * 4 / 3));
     const html = render({
       headRepo: "contributor/fork",
-      bodyHtml: '<audio controls src="./sounds/hit.ogg"></audio><a href="https://github.com/acme/repo/blob/main/sfx/boom.wav">boom.wav</a>',
+      bodyHtml: [
+        '<audio controls src="./sounds/hit.ogg"></audio>',
+        `<audio controls src="data:audio/wav;base64,${elevenMb}"></audio>`,
+        `<audio controls><source src="data:audio/ogg;base64,${elevenMb}" type="audio/ogg"></audio>`,
+        `<audio controls src="data:audio/wav;base64,${overTwentyMb}"></audio>`,
+        `<audio controls><source src="data:audio/ogg;base64,${overTwentyMb}" type="audio/ogg"></audio>`,
+        '<a href="https://github.com/acme/repo/blob/main/sfx/boom.wav">boom.wav</a>',
+      ].join(""),
     });
 
     expect(html).toContain('<audio controls src="https://github.com/contributor/fork/raw/head-oid/sounds/hit.ogg"></audio>');
+    expect(html.includes(`data:audio/wav;base64,${elevenMb.slice(0, 32)}`)).toBe(true);
+    expect(html.includes(`data:audio/ogg;base64,${elevenMb.slice(0, 32)}`)).toBe(true);
+    expect(html).toContain('<audio controls src="data:,"></audio>');
+    expect(html).toContain('<source src="data:," type="audio/ogg">');
+    expect(html.includes("data:audio/wav;base64,AAAA")).toBe(false);
+    expect(html.includes("data:audio/ogg;base64,AAAA")).toBe(false);
 
-    // Verify client script audio link enhancement, Blob resolution, mutual exclusion, and cleanup
+    // Verify client script audio link enhancement, multi-<source> errors, Blob resolution, corrupt base64 fallback, and cleanup
+    class MockSourceEl {
+      readonly tagName = "SOURCE";
+      constructor(public src: string, public parentAudio: MockAudioEl) {}
+      getAttribute(k: string) { return k === "src" ? this.src : null; }
+      closest(sel: string) { return sel === "audio" ? this.parentAudio : null; }
+    }
     class MockAudioEl {
       isConnected = true;
       controls = false;
       preload = "";
       src = "";
       paused = true;
+      readyState = 0;
       error: unknown = null;
-      children: unknown[] = [];
+      sources: MockSourceEl[] = [];
       listeners = new Map<string, Array<(e?: unknown) => void>>();
       parentNode: { replaceChild?: unknown } | null = null;
       closest = (sel: string) => (sel === ".timeline .box-body" ? {} : null);
-      querySelectorAll = () => [];
-      querySelector = () => null;
+      querySelectorAll = (sel: string) => (sel === "source[src]" ? this.sources : []);
+      querySelector = (sel: string) => (sel === "source[src]" ? (this.sources[0] ?? null) : null);
       getAttribute = (k: string) => (k === "src" ? this.src : null);
       addEventListener = (ev: string, fn: (e?: unknown) => void) => {
         const list = this.listeners.get(ev) ?? [];
@@ -930,17 +952,26 @@ describe("conversation images", () => {
     };
     const existingAudio = new MockAudioEl();
     existingAudio.src = "https://github.com/contributor/fork/raw/head-oid/sounds/hit.ogg";
+    const multiSourceAudio = new MockAudioEl();
+    const firstSource = new MockSourceEl("https://github.com/acme/repo/raw/main/sfx/alt.ogg", multiSourceAudio);
+    const lastSource = new MockSourceEl("https://github.com/acme/repo/raw/main/sfx/alt.mp3", multiSourceAudio);
+    multiSourceAudio.sources = [firstSource, lastSource];
+
     const postMessage = vi.fn();
     const docListeners = new Map<string, Array<(e: Record<string, unknown>) => void>>();
     const winListeners = new Map<string, Array<(e: Record<string, unknown>) => void>>();
     const revoked: string[] = [];
+    let reqSeq = 0;
     const composer = { value: "", addEventListener: vi.fn() };
     const script = html.split(`<script nonce="${NONCE}">`)[1].split("</script>")[0];
 
     runInNewContext(script, {
       acquireVsCodeApi: () => ({ getState: () => undefined, postMessage }),
-      crypto: { randomUUID: () => "audio-req-1" },
-      atob: (b64: string) => Buffer.from(b64, "base64").toString("binary"),
+      crypto: { randomUUID: () => `audio-req-${++reqSeq}` },
+      atob: (b64: string) => {
+        if (b64 === "!!!bad!!!") { throw new Error("InvalidCharacterError"); }
+        return Buffer.from(b64, "base64").toString("binary");
+      },
       Blob: class MockBlob {},
       URL: Object.assign(URL, {
         createObjectURL: () => "blob:details/1",
@@ -953,7 +984,7 @@ describe("conversation images", () => {
         querySelector: () => null,
         querySelectorAll: (sel: string) => {
           if (sel === ".timeline .box-body a[href]") { return [anchor]; }
-          if (sel === ".timeline .box-body audio") { return [existingAudio, ...createdAudios]; }
+          if (sel === ".timeline .box-body audio") { return [existingAudio, multiSourceAudio, ...createdAudios]; }
           return [];
         },
         addEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
@@ -984,15 +1015,37 @@ describe("conversation images", () => {
     createdAudios[0].emit("play");
     expect(existingAudio.pause).toHaveBeenCalledOnce();
 
+    // Multi-<source> <audio>: first <source> failure and loaded (<audio>.readyState > 0) are ignored; only final failing <source> triggers fallback
+    for (const fn of docListeners.get("error") ?? []) { fn({ target: firstSource }); }
+    multiSourceAudio.readyState = 2;
+    for (const fn of docListeners.get("error") ?? []) { fn({ target: lastSource }); }
+    expect(postMessage).not.toHaveBeenCalled();
+
+    multiSourceAudio.readyState = 0;
+    for (const fn of docListeners.get("error") ?? []) { fn({ target: lastSource }); }
+    expect(postMessage).toHaveBeenCalledWith({
+      command: "resolveAudio",
+      src: "https://github.com/acme/repo/raw/main/sfx/alt.mp3",
+      requestId: "audio-req-1",
+    });
+
+    // Malformed base64 in audioResolved falls back cleanly without throwing
+    expect(() => {
+      for (const fn of winListeners.get("message") ?? []) {
+        fn({ data: { command: "audioResolved", requestId: "audio-req-1", base64: "!!!bad!!!", mime: "audio/mp3", url: "https://github.com/acme/repo/blob/main/sfx/alt.mp3" } });
+      }
+    }).not.toThrow();
+    expect(multiSourceAudio.replaceWith).toHaveBeenCalledOnce();
+
     // Failed <audio> posts resolveAudio and resolves into a Blob object URL, revoked on pagehide
     for (const fn of docListeners.get("error") ?? []) { fn({ target: createdAudios[0] }); }
     expect(postMessage).toHaveBeenCalledWith({
       command: "resolveAudio",
       src: "https://github.com/acme/repo/blob/main/sfx/boom.wav",
-      requestId: "audio-req-1",
+      requestId: "audio-req-2",
     });
     for (const fn of winListeners.get("message") ?? []) {
-      fn({ data: { command: "audioResolved", requestId: "audio-req-1", base64: Buffer.from("wav").toString("base64"), mime: "audio/wav", url: "https://github.com/acme/repo/blob/main/sfx/boom.wav" } });
+      fn({ data: { command: "audioResolved", requestId: "audio-req-2", base64: Buffer.from("wav").toString("base64"), mime: "audio/wav", url: "https://github.com/acme/repo/blob/main/sfx/boom.wav" } });
     }
     expect(createdAudios[0].src).toBe("blob:details/1");
     for (const fn of winListeners.get("pagehide") ?? []) { fn({}); }

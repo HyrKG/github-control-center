@@ -1,5 +1,6 @@
 import { escapeHtml } from "../core/html";
 import {
+  DECODE_BASE64_SCRIPT,
   IMAGE_VIEWER_CONTROLLER_SCRIPT,
   IMAGE_VIEWER_ICONS,
   IMAGE_VIEWER_SHARED_CSS,
@@ -154,7 +155,7 @@ const BASE_STYLE = `
   }
   .box-body { padding: 12px; overflow-x: auto; }
   .box-body img { max-width: 100%; }
-  .box-body audio { display: block; max-width: 100%; height: 36px; margin: 6px 0; }
+  .box-body audio { display: block; max-width: 100%; margin: 6px 0; }
   .ghcc-inline-audio { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; max-width: 480px; }
   .ghcc-inline-audio audio { margin: 0; width: 100%; }
   .gcc-mermaid { overflow-x: auto; margin: 8px 0; }
@@ -1167,6 +1168,7 @@ export function renderPrDetailsHtml(
     const audioObjectUrls = new Map();
 
     ${IMAGE_VIEWER_CONTROLLER_SCRIPT}
+    ${DECODE_BASE64_SCRIPT}
 
     function showImageFallback(image, url, message) {
       const placeholder = document.createElement("span");
@@ -1621,12 +1623,26 @@ export function renderPrDetailsHtml(
       if (typeof HTMLAudioElement === "undefined" || !target) {
         return;
       }
-      const audio = target instanceof HTMLAudioElement ? target : target.closest?.("audio");
+      const isAudioTarget = target instanceof HTMLAudioElement;
+      const isSourceTarget = !isAudioTarget && target.tagName === "SOURCE";
+      if (!isAudioTarget && !isSourceTarget) {
+        return;
+      }
+      const audio = isAudioTarget ? target : target.closest?.("audio");
       if (!audio || !audio.closest?.(".timeline .box-body") || requestedAudios.has(audio)) {
         return;
       }
-      const sourceEl = audio.querySelector?.("source[src]");
-      const src = audio.currentSrc || audio.getAttribute?.("src") || sourceEl?.getAttribute?.("src") || "";
+      const sources = Array.from(audio.querySelectorAll?.("source[src]") || []);
+      if (isSourceTarget) {
+        if (sources.length === 0 || target !== sources[sources.length - 1] || audio.readyState > 0) {
+          return;
+        }
+      } else if (sources.length > 0 && !audio.getAttribute?.("src")) {
+        return;
+      }
+      const src = isSourceTarget
+        ? (target.getAttribute?.("src") || "")
+        : (audio.currentSrc || audio.getAttribute?.("src") || "");
       if (!src) {
         return;
       }
@@ -1656,7 +1672,8 @@ export function renderPrDetailsHtml(
         });
       });
       if (audio.error) {
-        resolveFailedAudio(audio);
+        const sources = Array.from(audio.querySelectorAll?.("source[src]") || []);
+        resolveFailedAudio(!audio.getAttribute?.("src") && sources.length ? sources[sources.length - 1] : audio);
       }
     }
 
@@ -1833,12 +1850,14 @@ export function renderPrDetailsHtml(
           showAudioFallback(audio, url, message);
           return;
         }
-        const bin = atob(base64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) {
-          bytes[i] = bin.charCodeAt(i);
+        let objectUrl;
+        try {
+          const bytes = decodeBase64Bytes(base64);
+          objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        } catch {
+          showAudioFallback(audio, url, message);
+          return;
         }
-        const objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
         revokeAudioUrl(audio);
         audioObjectUrls.set(audio, objectUrl);
         audio.querySelectorAll?.("source").forEach((source) => source.remove());

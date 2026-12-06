@@ -1,3 +1,4 @@
+import { DEFAULT_IMAGE_VIEWER_STRINGS, type IChangeTypeStrings } from "./imageViewer";
 import type { FileChangeType } from "./types";
 
 const AUDIO_TYPES = new Map<string, string>([
@@ -12,29 +13,19 @@ const AUDIO_TYPES = new Map<string, string>([
 ]);
 
 const AUDIO_MIME_ALIASES = new Map<string, string>([
-  ["audio/ogg", "audio/ogg"],
-  ["audio/wav", "audio/wav"],
+  ...[...AUDIO_TYPES.values()].map((mime): [string, string] => [mime, mime]),
   ["audio/x-wav", "audio/wav"],
   ["audio/wave", "audio/wav"],
-  ["audio/mpeg", "audio/mpeg"],
   ["audio/mp3", "audio/mpeg"],
-  ["audio/flac", "audio/flac"],
   ["audio/x-flac", "audio/flac"],
-  ["audio/mp4", "audio/mp4"],
   ["audio/x-m4a", "audio/mp4"],
-  ["audio/aac", "audio/aac"],
-  ["audio/opus", "audio/opus"],
   ["audio/webm", "audio/webm"],
 ]);
 
 const AUDIO_FORMAT_LABELS = new Map<string, string>([
-  ["audio/ogg", "OGG"],
-  ["audio/wav", "WAV"],
-  ["audio/mpeg", "MP3"],
-  ["audio/flac", "FLAC"],
-  ["audio/mp4", "M4A"],
-  ["audio/aac", "AAC"],
-  ["audio/opus", "OPUS"],
+  ...[...AUDIO_TYPES.entries()]
+    .filter(([ext]) => ext !== "oga")
+    .map(([ext, mime]): [string, string] => [mime, ext.toUpperCase()]),
   ["audio/webm", "WEBM"],
 ]);
 
@@ -124,13 +115,7 @@ export interface IAudioPreviewSnapshot {
   sides: IAudioPreviewSideState[];
 }
 
-export interface IAudioViewerStrings {
-  statusAdded: string;
-  statusModified: string;
-  statusDeleted: string;
-  statusRenamed: string;
-  statusCopied: string;
-  statusChanged: string;
+export interface IAudioViewerStrings extends IChangeTypeStrings {
   base: string;
   head: string;
   openGitHub: string;
@@ -154,13 +139,16 @@ export interface IAudioViewerStrings {
   loadFailed: string;
 }
 
+const { statusAdded, statusModified, statusDeleted, statusRenamed, statusCopied, statusChanged } =
+  DEFAULT_IMAGE_VIEWER_STRINGS;
+
 export const DEFAULT_AUDIO_VIEWER_STRINGS: IAudioViewerStrings = {
-  statusAdded: "Added",
-  statusModified: "Modified",
-  statusDeleted: "Deleted",
-  statusRenamed: "Renamed",
-  statusCopied: "Copied",
-  statusChanged: "Changed",
+  statusAdded,
+  statusModified,
+  statusDeleted,
+  statusRenamed,
+  statusCopied,
+  statusChanged,
   base: "Base",
   head: "Head",
   openGitHub: "Open on GitHub",

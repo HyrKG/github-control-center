@@ -225,11 +225,16 @@ export class DetailsSession {
     }
   }
 
-  private async resolveImage(pr: IPullRequest, details: IPrDetails, { src, requestId }: Extract<IPanelMessage, { command: "resolveImage" }>): Promise<void> {
+  private async resolveMedia(
+    pr: IPullRequest,
+    details: IPrDetails,
+    kind: "image" | "audio",
+    { src, requestId }: { src: string; requestId: string },
+  ): Promise<void> {
     const sequence = this.detailsRequestSequence;
     const file = parseGitHubFileUrl(src, [details.headRefName, details.baseRefName]);
     const url = file ? gitHubFileUrl(file) : isGitHubImageLink(src) ? src : pr.url;
-    const result: IImageResolution = { requestId, url };
+    const result: IImageResolution & IAudioResolution = { requestId, url };
     if (file) {
       try {
         const session = await this.deps.getSession(false);
@@ -237,53 +242,37 @@ export class DetailsSession {
           return;
         }
         if (session) {
-          const dataUri = imageDataUri(file.path, await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref));
-          if (dataUri) {
-            result.dataUri = dataUri;
+          if (kind === "image") {
+            const dataUri = imageDataUri(file.path, await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref));
+            if (dataUri) {
+              result.dataUri = dataUri;
+            }
+          } else {
+            const payload = prepareAudioPayload(
+              file.path,
+              await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref, MAX_AUDIO_BYTES),
+              MAX_AUDIO_BYTES,
+            );
+            if (payload.status === "ready") {
+              result.base64 = payload.base64;
+              result.mime = payload.mime;
+            } else if (payload.status === "lfs" || payload.status === "toolarge") {
+              result.message = payload.status === "lfs" ? this.strings.audioLfs : this.strings.audioTooLarge;
+            }
           }
         }
       } catch (error) {
         if (error instanceof FileTooLargeError) {
-          result.message = toErrorMessage(error);
+          result.message = kind === "audio" ? this.strings.audioTooLarge : toErrorMessage(error);
         }
       }
     }
     if (!this.disposed && sequence === this.detailsRequestSequence) {
-      this.deps.panel.postImageResolution(result);
-    }
-  }
-
-  private async resolveAudio(pr: IPullRequest, details: IPrDetails, { src, requestId }: Extract<IPanelMessage, { command: "resolveAudio" }>): Promise<void> {
-    const sequence = this.detailsRequestSequence;
-    const file = parseGitHubFileUrl(src, [details.headRefName, details.baseRefName]);
-    const url = file ? gitHubFileUrl(file) : isGitHubImageLink(src) ? src : pr.url;
-    const result: IAudioResolution = { requestId, url };
-    if (file) {
-      try {
-        const session = await this.deps.getSession(false);
-        if (this.disposed || sequence !== this.detailsRequestSequence) {
-          return;
-        }
-        if (session) {
-          const fileBytes = await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref, MAX_AUDIO_BYTES);
-          const payload = prepareAudioPayload(file.path, fileBytes, MAX_AUDIO_BYTES);
-          if (payload.status === "ready") {
-            result.base64 = payload.base64;
-            result.mime = payload.mime;
-          } else if (payload.status === "lfs") {
-            result.message = this.strings.audioLfs;
-          } else if (payload.status === "toolarge") {
-            result.message = this.strings.audioTooLarge;
-          }
-        }
-      } catch (error) {
-        if (error instanceof FileTooLargeError) {
-          result.message = this.strings.audioTooLarge;
-        }
+      if (kind === "image") {
+        this.deps.panel.postImageResolution(result);
+      } else {
+        this.deps.panel.postAudioResolution(result);
       }
-    }
-    if (!this.disposed && sequence === this.detailsRequestSequence) {
-      this.deps.panel.postAudioResolution(result);
     }
   }
 
@@ -317,15 +306,9 @@ export class DetailsSession {
       return;
     }
     const pr = this.currentDetailsPr;
-    if (message.command === "resolveImage") {
+    if (message.command === "resolveImage" || message.command === "resolveAudio") {
       if (pr && this.currentDetails?.prId === pr.id && typeof message.src === "string" && typeof message.requestId === "string") {
-        void this.resolveImage(pr, this.currentDetails.details, message);
-      }
-      return;
-    }
-    if (message.command === "resolveAudio") {
-      if (pr && this.currentDetails?.prId === pr.id && typeof message.src === "string" && typeof message.requestId === "string") {
-        void this.resolveAudio(pr, this.currentDetails.details, message);
+        void this.resolveMedia(pr, this.currentDetails.details, message.command === "resolveImage" ? "image" : "audio", message);
       }
       return;
     }
