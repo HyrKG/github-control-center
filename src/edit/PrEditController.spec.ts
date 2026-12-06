@@ -127,6 +127,11 @@ describe("PrEditController", () => {
       pr: basePr,
       file: { path: "assets/icon.png", changeType: "MODIFIED", additions: 0, deletions: 0, viewedState: "UNVIEWED" },
     });
+    await controller.openPrFile({
+      kind: "file",
+      pr: basePr,
+      file: { path: "sounds/hit.ogg", changeType: "MODIFIED", additions: 0, deletions: 0, viewedState: "UNVIEWED" },
+    });
     expect(fetchFileSpy).not.toHaveBeenCalled();
 
     fetchFileSpy.mockResolvedValueOnce({ bytes: Uint8Array.of(0x00, 0x01, 0x02), contentType: "application/octet-stream" });
@@ -134,6 +139,13 @@ describe("PrEditController", () => {
       kind: "file",
       pr: basePr,
       file: { path: "data/blob", changeType: "MODIFIED", additions: 1, deletions: 0, viewedState: "UNVIEWED" },
+    });
+
+    fetchFileSpy.mockResolvedValueOnce({ bytes: Uint8Array.of(0x4f, 0x67, 0x67, 0x53), contentType: "audio/ogg" });
+    await controller.openPrFile({
+      kind: "file",
+      pr: basePr,
+      file: { path: "data/audio-blob", changeType: "MODIFIED", additions: 1, deletions: 0, viewedState: "UNVIEWED" },
     });
 
     fetchFileSpy.mockRejectedValueOnce(new githubEditApi.PrEditSymlinkError("link.ts", false));
@@ -144,7 +156,7 @@ describe("PrEditController", () => {
     });
 
     expect(host.showTextDocument).not.toHaveBeenCalled();
-    expect(host.showWarningMessage).toHaveBeenCalledTimes(4);
+    expect(host.showWarningMessage).toHaveBeenCalledTimes(6);
   });
 
   it("opens editable doc from LEFT renamed ghcc-pr URI using head path and fork headRepo", async () => {

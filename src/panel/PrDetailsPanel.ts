@@ -12,6 +12,7 @@ export type IPanelMessage =
   | { command: "checkout" }
   | { command: "brief" }
   | { command: "resolveImage"; src: string; requestId: string }
+  | { command: "resolveAudio"; src: string; requestId: string }
   | { command: "setPixelated"; value: boolean }
   | { command: "composerState"; hasText: boolean };
 
@@ -19,6 +20,14 @@ export interface IImageResolution {
   requestId: string;
   url: string;
   dataUri?: string;
+  message?: string;
+}
+
+export interface IAudioResolution {
+  requestId: string;
+  url: string;
+  base64?: string;
+  mime?: string;
   message?: string;
 }
 
@@ -69,6 +78,10 @@ export class PrDetailsPanel {
 
   postImageResolution(result: IImageResolution): void {
     void this.panel?.webview.postMessage({ command: "imageResolved", ...result });
+  }
+
+  postAudioResolution(result: IAudioResolution): void {
+    void this.panel?.webview.postMessage({ command: "audioResolved", ...result });
   }
 
   syncPixelated(value: boolean): void {

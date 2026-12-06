@@ -1,12 +1,13 @@
 import { buildBriefPrompt, buildBriefSystemPrompt } from "../brief/briefPrompt";
 import type { BriefStore } from "../brief/briefState";
+import { prepareAudioPayload } from "../core/audioMedia";
 import { toDiagnosticMessage, toErrorMessage } from "../core/errors";
 import { gitHubFileUrl, isGitHubImageLink, parseGitHubFileUrl } from "../github/fileUrls";
 import { FileTooLargeError, type IFileBytes } from "../github/github";
 import { imageDataUri } from "../review/PrImagePreview";
 import { createDetailsSessionStrings, mergeMethodLabels, updateMethodLabels } from "./PrDetailsStrings";
-import { formatPrTabTitle, type IImageResolution, type IPanelMessage } from "./PrDetailsPanel";
-import type { IBriefState, IPrDetails, IPrFile, IPrFilePatch, IPullRequest, MergeMethod, UpdateBranchMethod } from "../core/types";
+import { formatPrTabTitle, type IAudioResolution, type IImageResolution, type IPanelMessage } from "./PrDetailsPanel";
+import { MAX_AUDIO_BYTES, type IBriefState, type IPrDetails, type IPrFile, type IPrFilePatch, type IPullRequest, type MergeMethod, type UpdateBranchMethod } from "../core/types";
 
 // GitHub reads lag behind writes: one delayed catch-up refresh after each successful mutation
 const POST_MUTATION_REFRESH_DELAY_MS = 3_000;
@@ -21,6 +22,7 @@ export interface IDetailsSessionPanel {
   readonly isVisible: boolean;
   reenableActions(): void;
   postImageResolution(result: IImageResolution): void;
+  postAudioResolution(result: IAudioResolution): void;
 }
 
 export interface IAuthSessionLike {
@@ -37,7 +39,7 @@ export interface IDetailsSessionDeps {
   panel: IDetailsSessionPanel;
   getSession(createIfNone: boolean): PromiseLike<IAuthSessionLike | undefined>;
   fetchPrDetails(token: string, prId: string, headRef: string): Promise<IPrDetails>;
-  fetchFileBytes(token: string, repo: string, path: string, ref: string): Promise<IFileBytes>;
+  fetchFileBytes(token: string, repo: string, path: string, ref: string, maxBytes?: number): Promise<IFileBytes>;
   loadPrFiles(pr: IPullRequest): Promise<IPrFile[]>;
   ensurePatches(pr: IPullRequest): Promise<Map<string, IPrFilePatch>>;
   /** the single BriefStore instance owned by extension.ts (hydrated from context.globalState) — never construct a second one */
@@ -70,7 +72,7 @@ export interface IDetailsSessionDeps {
   setImagePixelated?(value: boolean): void;
 }
 
-type IDispatchableMessage = Exclude<IPanelMessage, { command: "composerState" | "resolveImage" | "setPixelated" }>;
+type IDispatchableMessage = Exclude<IPanelMessage, { command: "composerState" | "resolveImage" | "resolveAudio" | "setPixelated" }>;
 
 /**
  * Owns the open PR-details-panel state: which PR is showing, its details/brief pairing, the
@@ -223,11 +225,16 @@ export class DetailsSession {
     }
   }
 
-  private async resolveImage(pr: IPullRequest, details: IPrDetails, { src, requestId }: Extract<IPanelMessage, { command: "resolveImage" }>): Promise<void> {
+  private async resolveMedia(
+    pr: IPullRequest,
+    details: IPrDetails,
+    kind: "image" | "audio",
+    { src, requestId }: { src: string; requestId: string },
+  ): Promise<void> {
     const sequence = this.detailsRequestSequence;
     const file = parseGitHubFileUrl(src, [details.headRefName, details.baseRefName]);
     const url = file ? gitHubFileUrl(file) : isGitHubImageLink(src) ? src : pr.url;
-    const result: IImageResolution = { requestId, url };
+    const result: IImageResolution & IAudioResolution = { requestId, url };
     if (file) {
       try {
         const session = await this.deps.getSession(false);
@@ -235,19 +242,37 @@ export class DetailsSession {
           return;
         }
         if (session) {
-          const dataUri = imageDataUri(file.path, await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref));
-          if (dataUri) {
-            result.dataUri = dataUri;
+          if (kind === "image") {
+            const dataUri = imageDataUri(file.path, await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref));
+            if (dataUri) {
+              result.dataUri = dataUri;
+            }
+          } else {
+            const payload = prepareAudioPayload(
+              file.path,
+              await this.deps.fetchFileBytes(session.accessToken, file.repo, file.path, file.ref, MAX_AUDIO_BYTES),
+              MAX_AUDIO_BYTES,
+            );
+            if (payload.status === "ready") {
+              result.base64 = payload.base64;
+              result.mime = payload.mime;
+            } else if (payload.status === "lfs" || payload.status === "toolarge") {
+              result.message = payload.status === "lfs" ? this.strings.audioLfs : this.strings.audioTooLarge;
+            }
           }
         }
       } catch (error) {
         if (error instanceof FileTooLargeError) {
-          result.message = toErrorMessage(error);
+          result.message = kind === "audio" ? this.strings.audioTooLarge : toErrorMessage(error);
         }
       }
     }
     if (!this.disposed && sequence === this.detailsRequestSequence) {
-      this.deps.panel.postImageResolution(result);
+      if (kind === "image") {
+        this.deps.panel.postImageResolution(result);
+      } else {
+        this.deps.panel.postAudioResolution(result);
+      }
     }
   }
 
@@ -281,9 +306,9 @@ export class DetailsSession {
       return;
     }
     const pr = this.currentDetailsPr;
-    if (message.command === "resolveImage") {
+    if (message.command === "resolveImage" || message.command === "resolveAudio") {
       if (pr && this.currentDetails?.prId === pr.id && typeof message.src === "string" && typeof message.requestId === "string") {
-        void this.resolveImage(pr, this.currentDetails.details, message);
+        void this.resolveMedia(pr, this.currentDetails.details, message.command === "resolveImage" ? "image" : "audio", message);
       }
       return;
     }

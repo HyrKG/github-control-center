@@ -1,8 +1,6 @@
-import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { toErrorMessage } from "../core/errors";
 import { FileTooLargeError, type IFileBytes } from "../github/github";
-import { gitHubFileUrl } from "../github/fileUrls";
 import { escapeHtml } from "../core/html";
 import {
   changeTypeStatus,
@@ -10,13 +8,22 @@ import {
   IMAGE_VIEWER_CONTROLLER_SCRIPT,
   IMAGE_VIEWER_ICONS,
   IMAGE_VIEWER_SHARED_CSS,
+  MEDIA_PREVIEW_BASE_CSS,
+  MEDIA_PREVIEW_HELPERS_SCRIPT,
   renderBackdropSwatches,
   renderZoomToolbarControls,
   safeJsonForScript,
   type IImageViewerStrings,
 } from "../core/imageViewer";
 import { createImageViewerStrings, viewerLanguage } from "../core/imageViewerStrings";
-import { MAX_IMAGE_BYTES, type FileChangeType } from "../core/types";
+import { MAX_IMAGE_BYTES } from "../core/types";
+import {
+  PrMediaPreviewBase,
+  type IMediaChange,
+  type IMediaPreviewSideBase,
+  type IMediaPreviewSnapshot,
+  type IMediaSide,
+} from "./PrMediaPreviewBase";
 
 const IMAGE_TYPES = new Map([
   ["png", "image/png"],
@@ -47,70 +54,35 @@ export function imageDataUri(path: string, file: IFileBytes): string | undefined
   return mime && file.bytes.length ? `data:${mime};base64,${Buffer.from(file.bytes).toString("base64")}` : undefined;
 }
 
-export interface IImageSide {
-  repo: string;
-  sha: string;
-  path: string;
-  isEmpty: boolean;
-}
-
-export interface IImageChange {
-  key: string;
-  title: string;
-  changeType: FileChangeType;
-  left: IImageSide;
-  right: IImageSide;
-}
+export type IImageSide = IMediaSide;
+export type IImageChange = IMediaChange;
 
 export type PreviewSideStatus = "loading" | "ready" | "toolarge" | "unsupported" | "error";
 
-export interface IImagePreviewSideState {
-  side: "base" | "head";
-  label: string;
-  path: string;
-  url: string;
+export interface IImagePreviewSideState extends IMediaPreviewSideBase {
   status: PreviewSideStatus;
   dataUri?: string;
   size?: number;
-  message?: string;
 }
 
-export interface IImagePreviewSnapshot {
-  revision: string;
-  changeType: FileChangeType;
-  displayPath: string;
-  isRenamed: boolean;
-  sides: IImagePreviewSideState[];
-}
-
-interface IPanelEntry {
-  panel: vscode.WebviewPanel;
-  revision: string;
-  snapshot: IImagePreviewSnapshot;
-}
-
-function cloneSnapshot(snapshot: IImagePreviewSnapshot): IImagePreviewSnapshot {
-  return {
-    ...snapshot,
-    sides: snapshot.sides.map((side) => ({ ...side })),
-  };
-}
+export type IImagePreviewSnapshot = IMediaPreviewSnapshot<IImagePreviewSideState>;
 
 export interface IImagePixelatedPreference {
   get(): boolean;
   set(value: boolean): void;
 }
 
-export class PrImagePreview implements vscode.Disposable {
-  private readonly panels = new Map<string, IPanelEntry>();
+export class PrImagePreview extends PrMediaPreviewBase<IImagePreviewSideState, IImageViewerStrings> {
+  protected readonly viewType = "githubControlCenter.prImagePreview";
   private pixelated: boolean;
 
   constructor(
-    private readonly readFile: (side: IImageSide) => Promise<IFileBytes>,
-    private readonly getStrings: IImageViewerStrings | (() => IImageViewerStrings) = createImageViewerStrings,
+    readFile: (side: IImageSide) => Promise<IFileBytes>,
+    getStrings: IImageViewerStrings | (() => IImageViewerStrings) = createImageViewerStrings,
     private readonly preference?: IImagePixelatedPreference,
-    private readonly getLanguage: string | (() => string) = viewerLanguage,
+    getLanguage: string | (() => string) = viewerLanguage,
   ) {
+    super(readFile, getStrings, getLanguage);
     this.pixelated = preference ? preference.get() : true;
   }
 
@@ -121,106 +93,37 @@ export class PrImagePreview implements vscode.Disposable {
     }
   }
 
-  async open({ key, title, changeType, left, right }: IImageChange): Promise<void> {
-    const existing = this.panels.get(key);
-    if (existing) {
-      existing.panel.reveal();
-    }
-    const revision = JSON.stringify([changeType, left, right]);
-    if (existing?.revision === revision) {
-      return;
-    }
-
+  protected override beforeRender(): void {
     this.pixelated = this.preference?.get() ?? this.pixelated;
-    const strings = typeof this.getStrings === "function" ? this.getStrings() : this.getStrings;
-    const language = typeof this.getLanguage === "function" ? this.getLanguage() : this.getLanguage;
-
-    const panel =
-      existing?.panel ??
-      vscode.window.createWebviewPanel("githubControlCenter.prImagePreview", title, vscode.ViewColumn.Active, {
-        enableScripts: true,
-        localResourceRoots: [],
-      });
-    panel.title = title;
-
-    const activeSides = [
-      { side: "base" as const, label: strings.base, source: left },
-      { side: "head" as const, label: strings.head, source: right },
-    ].filter(({ source }) => !source.isEmpty);
-
-    const isRenamed = changeType === "RENAMED" && !left.isEmpty && !right.isEmpty && left.path !== right.path;
-    const displayPath = isRenamed ? `${left.path} → ${right.path}` : (!right.isEmpty ? right.path : left.path);
-    const snapshot: IImagePreviewSnapshot = {
-      revision,
-      changeType,
-      displayPath,
-      isRenamed,
-      sides: activeSides.map(({ side, label, source }) => ({
-        side,
-        label,
-        path: source.path,
-        url: gitHubFileUrl({ repo: source.repo, ref: source.sha, path: source.path }),
-        status: "loading",
-        message: strings.loading,
-      })),
-    };
-
-    const request: IPanelEntry = { panel, revision, snapshot };
-    this.panels.set(key, request);
-
-    if (!existing) {
-      panel.webview.onDidReceiveMessage((message: unknown) => {
-        const payload = message as { command?: string; value?: unknown } | null;
-        if (payload?.command === "ready") {
-          this.pixelated = this.preference?.get() ?? this.pixelated;
-          const current = this.panels.get(key);
-          if (current && current.panel === panel) {
-            void panel.webview.postMessage({ command: "state", snapshot: cloneSnapshot(current.snapshot) });
-            void panel.webview.postMessage({ command: "pixelated", value: this.pixelated });
-          }
-          return;
-        }
-        if (payload?.command === "setPixelated" && typeof payload.value === "boolean") {
-          if (this.preference) {
-            this.pixelated = payload.value;
-            void this.preference.set(payload.value);
-          } else {
-            this.syncPixelated(payload.value);
-          }
-        }
-      });
-      panel.onDidDispose(() => {
-        if (this.panels.get(key)?.panel === panel) {
-          this.panels.delete(key);
-        }
-      });
-    }
-
-    panel.webview.html = renderImagePreviewHtml(
-      snapshot,
-      randomUUID(),
-      strings,
-      this.pixelated,
-      language,
-      vscode.l10n.t("PR image preview"),
-    );
-
-    await Promise.all(
-      activeSides.map(async ({ source }, index) => {
-        const loaded = await this.load(source, strings);
-        if (this.panels.get(key) !== request) {
-          return;
-        }
-        request.snapshot.sides[index] = {
-          ...request.snapshot.sides[index],
-          ...loaded,
-        };
-        void panel.webview.postMessage({ command: "state", snapshot: cloneSnapshot(request.snapshot) });
-      }),
-    );
   }
 
-  private async load(
+  protected override onWebviewReady(panel: vscode.WebviewPanel): void {
+    this.pixelated = this.preference?.get() ?? this.pixelated;
+    void panel.webview.postMessage({ command: "pixelated", value: this.pixelated });
+  }
+
+  protected override onWebviewMessage(message: unknown): void {
+    const payload = message as { command?: string; value?: unknown } | null;
+    if (payload?.command === "setPixelated" && typeof payload.value === "boolean") {
+      if (this.preference) {
+        this.pixelated = payload.value;
+        void this.preference.set(payload.value);
+      } else {
+        this.syncPixelated(payload.value);
+      }
+    }
+  }
+
+  protected renderHtml(
+    snapshot: IImagePreviewSnapshot,
+    nonce: string,
+    strings: IImageViewerStrings,
+    language: string,
+  ): string {
+    return renderImagePreviewHtml(snapshot, nonce, strings, this.pixelated, language, vscode.l10n.t("PR image preview"));
+  }
+
+  protected async loadSide(
     side: IImageSide,
     strings: IImageViewerStrings,
   ): Promise<Pick<IImagePreviewSideState, "status" | "dataUri" | "size" | "message">> {
@@ -237,57 +140,15 @@ export class PrImagePreview implements vscode.Disposable {
       return { status: "error", dataUri: undefined, size: undefined, message: strings.loadFailed };
     }
   }
-
-  clear(): void {
-    const entries = [...this.panels.values()];
-    this.panels.clear();
-    for (const { panel } of entries) {
-      panel.dispose();
-    }
-  }
-
-  dispose(): void {
-    this.clear();
-  }
 }
 
 const PREVIEW_STYLE = `
-  :root {
-    --gr-green: var(--vscode-charts-green, #2ea043);
-    --gr-red: var(--vscode-charts-red, #f85149);
-    --gr-purple: var(--vscode-charts-purple, #8957e5);
-    --gr-yellow: var(--vscode-charts-yellow, #d0a215);
-    --gr-muted: var(--vscode-descriptionForeground, #9d9d9d);
-    --gr-border: var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-    --gr-box-bg: var(--vscode-editorWidget-background, transparent);
-    --gr-mono: var(--vscode-editor-font-family, monospace);
-  }
-  * { box-sizing: border-box; }
-  [hidden] { display: none !important; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    height: 100%;
-    font-family: var(--vscode-font-family);
-    font-size: 13px;
-    color: var(--vscode-foreground);
-    background: var(--vscode-editor-background);
-    line-height: 1.5;
-    overflow: hidden;
-    -webkit-font-smoothing: antialiased;
-  }
-  a { color: var(--vscode-textLink-foreground); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
-    outline: 1px solid var(--vscode-focusBorder);
-    outline-offset: 1px;
-  }
+  ${MEDIA_PREVIEW_BASE_CSS}
+  html, body { height: 100%; overflow: hidden; }
 
   ${IMAGE_VIEWER_SHARED_CSS}
 
   .pr-img-app {
-    display: flex;
-    flex-direction: column;
     height: 100%;
     min-height: 0;
     background: var(--vscode-editor-background);
@@ -295,36 +156,7 @@ const PREVIEW_STYLE = `
   .pr-img-toolbar {
     height: 40px;
     flex: 0 0 40px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
     padding: 0 12px;
-    background: var(--ghcc-surface-elevated);
-    border-bottom: 1px solid var(--gr-border);
-    user-select: none;
-  }
-  .pr-img-meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-  .pr-img-path {
-    font-family: var(--gr-mono);
-    font-size: 12px;
-    color: var(--vscode-foreground);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .pr-img-stats {
-    font-family: var(--gr-mono);
-    font-size: 11px;
-    color: var(--gr-muted);
-    white-space: nowrap;
-    flex-shrink: 0;
   }
   .pr-img-center {
     display: flex;
@@ -367,56 +199,14 @@ const PREVIEW_STYLE = `
   .pane-head {
     height: 28px;
     flex: 0 0 28px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
     padding: 0 10px;
-    background: var(--ghcc-surface-elevated);
-    border-bottom: 1px solid var(--gr-border);
     font-size: 11px;
-    user-select: none;
   }
-  .pane-head-left {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .side-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
+  .pane-head-left { gap: 6px; }
+  .side-dot { width: 7px; height: 7px; }
   .side-dot.base { background: var(--gr-red); }
   .side-dot.head { background: var(--gr-green); }
-  .pane-side-name {
-    font-weight: 600;
-    color: var(--vscode-foreground);
-  }
-  .pane-head-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--gr-muted);
-    font-family: var(--gr-mono);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .pane-ext-link {
-    color: var(--gr-muted);
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border-radius: 3px;
-  }
-  .pane-ext-link:hover {
-    color: var(--vscode-textLink-foreground);
-    background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
-    text-decoration: none;
-  }
-  .pane-ext-link svg { width: 13px; height: 13px; }
+  .pane-ext-link { padding: 2px; border-radius: 3px; }
   .pane-body {
     flex: 1;
     min-height: 0;
@@ -519,56 +309,10 @@ const PREVIEW_STYLE = `
     background: var(--ghcc-canvas-bg);
   }
   .state-card {
-    max-width: 340px;
     padding: 20px 24px;
     border-radius: 6px;
     border: 1px solid var(--gr-border);
     background: var(--gr-box-bg);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    text-align: center;
-  }
-  .state-card svg {
-    width: 24px;
-    height: 24px;
-    color: var(--gr-muted);
-  }
-  .state-card.error svg { color: var(--gr-red); }
-  .state-card.warn svg { color: var(--gr-yellow); }
-  .state-title {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--vscode-foreground);
-    margin: 0;
-  }
-  .state-action {
-    height: 28px;
-    padding: 0 12px;
-    border-radius: 4px;
-    background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.25));
-    color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
-    font-size: 12px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    text-decoration: none;
-  }
-  .state-action:hover {
-    background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.35));
-    text-decoration: none;
-  }
-  @keyframes ghcc-spin {
-    to { transform: rotate(360deg); }
-  }
-  .ghcc-spinner {
-    width: 20px;
-    height: 20px;
-    border: 2px solid var(--gr-border);
-    border-top-color: var(--vscode-focusBorder, #007fd4);
-    border-radius: 50%;
-    animation: ghcc-spin 0.8s linear infinite;
   }
 `;
 
@@ -648,6 +392,7 @@ export function renderImagePreviewHtml(
       const STRINGS = BOOT.strings;
 
       ${IMAGE_VIEWER_CONTROLLER_SCRIPT}
+      ${MEDIA_PREVIEW_HELPERS_SCRIPT}
 
       const stageWrap = document.getElementById("a-stage-wrap");
       const pillEl = document.getElementById("a-pill");
@@ -665,15 +410,6 @@ export function renderImagePreviewHtml(
       const swipeModeBtn = modeButtons.find((btn) => btn.dataset.mode === "swipe");
       const sideButtons = Array.from(document.querySelectorAll("#a-side-toggle [data-side]"));
       const swatchButtons = Array.from(document.querySelectorAll("#a-swatches .ghcc-swatch"));
-
-      const STATUS_MAP = {
-        ADDED: ["added", STRINGS.statusAdded],
-        MODIFIED: ["modified", STRINGS.statusModified],
-        DELETED: ["deleted", STRINGS.statusDeleted],
-        RENAMED: ["renamed", STRINGS.statusRenamed],
-        COPIED: ["copied", STRINGS.statusCopied],
-        CHANGED: ["changed", STRINGS.statusChanged],
-      };
 
       const state = {
         snapshot: BOOT.snapshot,
@@ -743,36 +479,7 @@ export function renderImagePreviewHtml(
       }
 
       function createStateCard(status, message, url) {
-        const wrap = document.createElement("div");
-        wrap.className = "state-empty";
-        const card = document.createElement("div");
-        card.className = "state-card" + (status === "error" ? " error" : status === "toolarge" ? " warn" : "");
-        if (status === "loading") {
-          const spinner = document.createElement("div");
-          spinner.className = "ghcc-spinner";
-          const title = document.createElement("p");
-          title.className = "state-title";
-          title.textContent = message || STRINGS.loading;
-          card.append(spinner, title);
-        } else {
-          const iconHolder = document.createElement("span");
-          iconHolder.innerHTML = ICONS.alert;
-          const title = document.createElement("p");
-          title.className = "state-title";
-          title.textContent = message || STRINGS.loadFailed;
-          card.append(iconHolder.firstElementChild || iconHolder, title);
-          if (url && /^https?:\\/\\//i.test(url)) {
-            const action = document.createElement("a");
-            action.className = "state-action";
-            action.href = url;
-            action.target = "_blank";
-            action.rel = "noreferrer";
-            action.textContent = STRINGS.openGitHub + " ↗";
-            card.append(action);
-          }
-        }
-        wrap.appendChild(card);
-        return wrap;
+        return createMediaStateCard(status, message, url, STRINGS, ICONS.alert);
       }
 
       function applyTransform(st) {
@@ -812,11 +519,11 @@ export function renderImagePreviewHtml(
 
       function updateMetaDisplays() {
         const snap = state.snapshot;
-        const statusInfo = STATUS_MAP[snap.changeType] || STATUS_MAP.MODIFIED;
-        pillEl.className = "ghcc-pill " + statusInfo[0];
-        pillEl.textContent = statusInfo[1];
-        pathEl.textContent = snap.displayPath;
-        pathEl.title = snap.displayPath;
+        const preferredSide =
+          hasTwoSides() && state.mode === "single"
+            ? activeSingleSide()
+            : getSide("head") || getSide("base");
+        syncToolbarMeta(snap, preferredSide, STRINGS, pillEl, pathEl, githubLink);
 
         const ready = readySides();
         const canDiff = hasTwoSides() && ready.length > 0;
@@ -838,12 +545,6 @@ export function renderImagePreviewHtml(
         if (!activeReady) {
           zoomValBtn.textContent = "—";
         }
-
-        const preferredSide =
-          hasTwoSides() && state.mode === "single"
-            ? activeSingleSide()
-            : getSide("head") || getSide("base");
-        githubLink.href = preferredSide?.url || "#";
 
         if (ready.length === 0) {
           statsEl.textContent = "";

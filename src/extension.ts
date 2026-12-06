@@ -34,7 +34,9 @@ import { NewPrTracker } from "./poll/NewPrTracker";
 import { AsyncOidCache } from "./core/OidCache";
 import { BoundedAsyncCache } from "./core/BoundedAsyncCache";
 import { PrContentProvider, fromPrUri, toPrUri } from "./review/PrContentProvider";
+import { audioMimeType } from "./core/audioMedia";
 import { createImageViewerStrings, viewerLanguage } from "./core/imageViewerStrings";
+import { PrAudioPreview } from "./review/PrAudioPreview";
 import { imageMimeType, PrImagePreview } from "./review/PrImagePreview";
 import { PrDetailsPanel } from "./panel/PrDetailsPanel";
 import { PollScheduler } from "./poll/PollScheduler";
@@ -45,11 +47,11 @@ import { EditDraftStore } from "./edit/EditDraftStore";
 import { EDIT_BASE_URI_SCHEME, EDIT_URI_SCHEME } from "./edit/editUri";
 import { asUri, PrEditController } from "./edit/PrEditController";
 import { PrEditBaseContentProvider, PrEditFileSystem } from "./edit/PrEditFileSystem";
-import { MAX_IMAGE_BYTES, type IPrFile, type IPrFilePatch, type IPullRequest } from "./core/types";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, type IPrFile, type IPrFilePatch, type IPullRequest } from "./core/types";
 
 const BRIEF_CACHE_STATE_KEY = "githubControlCenter.briefCache";
 const IMAGE_PIXELATED_STATE_KEY = "githubControlCenter.imageViewer.pixelated";
-const IMAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const MEDIA_CACHE_MAX_BYTES = 48 * 1024 * 1024;
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
 // config sections that feed the poll pipeline: an event touching only ai.* keys skips the poll
@@ -84,9 +86,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel("GitHub Control Center");
   const fileListCache = new AsyncOidCache<IPrFile[]>();
   const patchCache = new AsyncOidCache<Map<string, IPrFilePatch>>();
-  const imageBytesCache = new BoundedAsyncCache<IFileBytes>({
-    maxBytes: IMAGE_CACHE_MAX_BYTES,
-    maxEntryBytes: MAX_IMAGE_BYTES,
+  const mediaBytesCache = new BoundedAsyncCache<IFileBytes>({
+    maxBytes: MEDIA_CACHE_MAX_BYTES,
+    maxEntryBytes: MAX_AUDIO_BYTES,
     sizeOf: (file) => file.bytes.byteLength,
   });
   let activeSessionKey: string | undefined;
@@ -106,11 +108,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
   function clearSessionCaches(): void {
     sessionEpoch += 1;
-    imageBytesCache.clear();
+    mediaBytesCache.clear();
     contentProvider.clear();
     fileListCache.clear();
     patchCache.clear();
     imagePreview.clear();
+    audioPreview.clear();
     detailsSession.clearDetailsCache();
     editController.clear();
   }
@@ -132,11 +135,16 @@ export function activate(context: vscode.ExtensionContext): void {
     activeSessionKey = nextKey;
   }
 
-  function loadFileBytes(token: string, repo: string, path: string, ref: string): Promise<IFileBytes> {
+  function loadFileBytes(token: string, repo: string, path: string, ref: string, maxBytes?: number): Promise<IFileBytes> {
     // Only commit-SHA refs are immutable; branch/tag refs deduplicate in-flight loads without persisting
     const persist = FULL_SHA_PATTERN.test(ref);
-    // Scope the cache key by access token so account switches can never cross-serve cached images
-    return imageBytesCache.load(`${token}\0${repo}\0${ref}\0${path}`, () => fetchFileBytes(token, repo, path, ref), { persist });
+    const limit = maxBytes ?? MAX_IMAGE_BYTES;
+    // Scope the cache key by access token and byte limit so account switches never cross-serve cached media
+    return mediaBytesCache.load(
+      `${token}\0${repo}\0${ref}\0${path}\0${limit}`,
+      () => (maxBytes === undefined ? fetchFileBytes(token, repo, path, ref) : fetchFileBytes(token, repo, path, ref, undefined, maxBytes)),
+      { persist },
+    );
   }
 
   async function requireToken(): Promise<string> {
@@ -372,6 +380,11 @@ export function activate(context: vscode.ExtensionContext): void {
     { get: getImagePixelated, set: setImagePixelated },
     viewerLanguage,
   );
+  const audioPreview = new PrAudioPreview(
+    async ({ repo, path, sha }) => loadFileBytes(await requireToken(), repo, path, sha, MAX_AUDIO_BYTES),
+    undefined,
+    viewerLanguage,
+  );
 
   async function openFileDiff(node: IFileNode, forceText = false): Promise<void> {
     const { pr } = node;
@@ -424,6 +437,11 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!forceText && [left, right].some((side) => !side.isEmpty && imageMimeType(side.path))) {
         const head = { ...right, repo: pr.headRepo ?? pr.repo };
         await imagePreview.open({ key: JSON.stringify([pr.id, file.path]), title, changeType: file.changeType, left, right: head });
+        return;
+      }
+      if (!forceText && [left, right].some((side) => !side.isEmpty && audioMimeType(side.path))) {
+        const head = { ...right, repo: pr.headRepo ?? pr.repo };
+        await audioPreview.open({ key: JSON.stringify([pr.id, file.path]), title, changeType: file.changeType, left, right: head });
         return;
       }
       await vscode.commands.executeCommand("vscode.diff", toPrUri(left), toPrUri(right), title, { preview: true });
@@ -1110,6 +1128,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     reviewController,
     imagePreview,
+    audioPreview,
     pendingStatusBar,
     { dispose: () => detailsPanel.dispose() },
     vscode.authentication.onDidChangeSessions((event) => {

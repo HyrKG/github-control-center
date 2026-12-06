@@ -24,7 +24,7 @@ import {
   updatePrBranch,
 } from "./github";
 
-import { MAX_IMAGE_BYTES } from "../core/types";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES } from "../core/types";
 
 interface IGraphQlNodeOverrides {
   id?: string;
@@ -1634,6 +1634,30 @@ describe("fetchFileBytes", () => {
       bytes: expect.objectContaining({ byteLength: MAX_IMAGE_BYTES }),
     });
     await expect(fetchFileBytes("token", "acme/repo", "large.png", "main")).rejects.toBeInstanceOf(FileTooLargeError);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("supports custom MAX_AUDIO_BYTES limit for audio files up to 20 MB", async () => {
+    const cancel = vi.fn();
+    const audioOk = new Uint8Array(MAX_IMAGE_BYTES + 1024);
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_AUDIO_BYTES));
+        controller.enqueue(Uint8Array.of(1));
+      },
+      cancel,
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(audioOk, { headers: { "content-type": "audio/ogg" } }))
+      .mockResolvedValueOnce(new Response(stream)));
+
+    await expect(fetchFileBytes("token", "acme/repo", "music.ogg", "main", undefined, MAX_AUDIO_BYTES)).resolves.toMatchObject({
+      bytes: expect.objectContaining({ byteLength: MAX_IMAGE_BYTES + 1024 }),
+    });
+    await expect(fetchFileBytes("token", "acme/repo", "huge.wav", "main", undefined, MAX_AUDIO_BYTES)).rejects.toMatchObject({
+      maxBytes: MAX_AUDIO_BYTES,
+      message: "The file exceeds the 20 MB preview limit.",
+    });
     expect(cancel).toHaveBeenCalledOnce();
   });
 });

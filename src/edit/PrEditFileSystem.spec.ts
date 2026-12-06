@@ -77,6 +77,12 @@ describe("PrEditFileSystem & PrEditBaseContentProvider", () => {
 
   it("detects binary/image paths and non-UTF-8 or NUL-byte content", () => {
     expect(isBinaryOrImagePath("assets/logo.png")).toBe(true);
+    expect(isBinaryOrImagePath("sounds/hit.ogg")).toBe(true);
+    expect(isBinaryOrImagePath("sounds/hit.oga")).toBe(true);
+    expect(isBinaryOrImagePath("sounds/hit.flac")).toBe(true);
+    expect(isBinaryOrImagePath("sounds/hit.m4a")).toBe(true);
+    expect(isBinaryOrImagePath("sounds/hit.aac")).toBe(true);
+    expect(isBinaryOrImagePath("sounds/hit.opus")).toBe(true);
     expect(isBinaryOrImagePath("docs/spec.pdf")).toBe(true);
     expect(isBinaryOrImagePath("src/index.ts")).toBe(false);
 
