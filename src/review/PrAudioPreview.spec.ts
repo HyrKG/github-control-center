@@ -466,6 +466,25 @@ describe("PrAudioPreview client script", () => {
     };
   }
 
+  const readySide = (side: "base" | "head", path: string, data: string, mime = "audio/wav", format = "WAV", size = 3072) => ({
+    side,
+    label: side === "base" ? "Base" : "Head",
+    path,
+    url: `https://github.com/acme/repo/blob/${side}/${path}`,
+    status: "ready" as const,
+    base64: Buffer.from(data).toString("base64"),
+    mime,
+    format,
+    size,
+  });
+  const makeSnap = (revision: string, displayPath: string, sides: IAudioPreviewSnapshot["sides"]): IAudioPreviewSnapshot => ({
+    revision,
+    changeType: sides.length === 1 ? "ADDED" : "MODIFIED",
+    displayPath,
+    isRenamed: false,
+    sides,
+  });
+
   it("handles Blob URLs, A/B exclusive playback, waveform seek, loop/speed/volume/Space, and pagehide cleanup", async () => {
     const vm = mountVm(async () => ({
       duration: 2.5,
@@ -476,16 +495,10 @@ describe("PrAudioPreview client script", () => {
     }));
 
     expect(vm.postMessage).toHaveBeenCalledExactlyOnceWith({ command: "ready" });
-    vm.emitState({
-      revision: "rev-1",
-      changeType: "MODIFIED",
-      displayPath: "sfx/hit.wav",
-      isRenamed: false,
-      sides: [
-        { side: "base", label: "Base", path: "sfx/hit.wav", url: "https://github.com/acme/repo/blob/base/sfx/hit.wav", status: "ready", base64: Buffer.from("base-wav").toString("base64"), mime: "audio/wav", format: "WAV", size: 2048 },
-        { side: "head", label: "Head", path: "sfx/hit.wav", url: "https://github.com/acme/repo/blob/head/sfx/hit.wav", status: "ready", base64: Buffer.from("head-wav").toString("base64"), mime: "audio/wav", format: "WAV", size: 3072 },
-      ],
-    });
+    vm.emitState(makeSnap("rev-1", "sfx/hit.wav", [
+      readySide("base", "sfx/hit.wav", "base-wav", "audio/wav", "WAV", 2048),
+      readySide("head", "sfx/hit.wav", "head-wav", "audio/wav", "WAV", 3072),
+    ]));
     await new Promise((r) => setTimeout(r, 10));
 
     expect(vm.createdUrls).toEqual(["blob:test/1", "blob:test/2"]);
@@ -549,15 +562,7 @@ describe("PrAudioPreview client script", () => {
     }));
     expect(vm.getComputedStyleSpy).toHaveBeenCalledOnce();
 
-    vm.emitState({
-      revision: "rev-1",
-      changeType: "MODIFIED",
-      displayPath: "sfx/hit.wav",
-      isRenamed: false,
-      sides: [
-        { side: "head", label: "Head", path: "sfx/hit.wav", url: "https://github.com/acme/repo/blob/head/sfx/hit.wav", status: "ready", base64: Buffer.from("head-wav").toString("base64"), mime: "audio/wav", format: "WAV", size: 3072 },
-      ],
-    });
+    vm.emitState(makeSnap("rev-1", "sfx/hit.wav", [readySide("head", "sfx/hit.wav", "head-wav")]));
     await new Promise((r) => setTimeout(r, 10));
 
     const playBtn = findAll(vm.stageEl, (n) => n.className.includes("play-btn"))[0];
@@ -611,29 +616,15 @@ describe("PrAudioPreview client script", () => {
     let resolveLateDecode!: (v: unknown) => void;
     const decodePromise = new Promise((r) => { resolveLateDecode = r; });
     const vm = mountVm(() => decodePromise);
-    vm.emitState({
-      revision: "rev-2",
-      changeType: "MODIFIED",
-      displayPath: "sfx/exotic.opus",
-      isRenamed: false,
-      sides: [
-        { side: "base", label: "Base", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/base/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-b").toString("base64"), mime: "audio/opus", format: "OPUS", size: 400 },
-        { side: "head", label: "Head", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/head/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-h").toString("base64"), mime: "audio/opus", format: "OPUS", size: 512 },
-      ],
-    });
+    const exoticSnap = makeSnap("rev-2", "sfx/exotic.opus", [
+      readySide("base", "sfx/exotic.opus", "opus-b", "audio/opus", "OPUS", 400),
+      readySide("head", "sfx/exotic.opus", "opus-h", "audio/opus", "OPUS", 512),
+    ]);
+    vm.emitState(exoticSnap);
 
     // Reject decode -> P1 #1 native fallback hides BOTH waveWrap and custom controls
     const vmFail = mountVm(async () => { throw new Error("unsupported codec"); });
-    vmFail.emitState({
-      revision: "rev-2",
-      changeType: "MODIFIED",
-      displayPath: "sfx/exotic.opus",
-      isRenamed: false,
-      sides: [
-        { side: "base", label: "Base", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/base/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-b").toString("base64"), mime: "audio/opus", format: "OPUS", size: 400 },
-        { side: "head", label: "Head", path: "sfx/exotic.opus", url: "https://github.com/acme/repo/blob/head/sfx/exotic.opus", status: "ready", base64: Buffer.from("opus-h").toString("base64"), mime: "audio/opus", format: "OPUS", size: 512 },
-      ],
-    });
+    vmFail.emitState(exoticSnap);
     await new Promise((r) => setTimeout(r, 10));
 
     const waveWraps = findAll(vmFail.stageEl, (n) => n.className.includes("wave-wrap"));
@@ -679,24 +670,12 @@ describe("PrAudioPreview client script", () => {
 
     // P2 #3: throwing AudioContext constructor falls back cleanly to native player; invalid base64 shows error state
     const vmCtxThrow = mountVm(async () => ({}), { throwAudioCtx: true });
-    vmCtxThrow.emitState({
-      revision: "rev-4",
-      changeType: "ADDED",
-      displayPath: "sfx/no-ctx.wav",
-      isRenamed: false,
-      sides: [{ side: "head", label: "Head", path: "sfx/no-ctx.wav", url: "https://github.com/acme/repo/blob/head/sfx/no-ctx.wav", status: "ready", base64: Buffer.from("ok").toString("base64"), mime: "audio/wav", format: "WAV", size: 12 }],
-    });
+    vmCtxThrow.emitState(makeSnap("rev-4", "sfx/no-ctx.wav", [readySide("head", "sfx/no-ctx.wav", "ok", "audio/wav", "WAV", 12)]));
     expect(findAll(vmCtxThrow.stageEl, (n) => n.className.includes("controls-row"))[0].hidden).toBe(true);
     expect((findAll(vmCtxThrow.stageEl, (n) => n instanceof MockAudioNode)[0] as MockAudioNode).controls).toBe(true);
 
     const vmBadB64 = mountVm(async () => ({}), { throwAtob: true });
-    expect(() => vmBadB64.emitState({
-      revision: "rev-5",
-      changeType: "ADDED",
-      displayPath: "sfx/bad-b64.wav",
-      isRenamed: false,
-      sides: [{ side: "head", label: "Head", path: "sfx/bad-b64.wav", url: "https://github.com/acme/repo/blob/head/sfx/bad-b64.wav", status: "ready", base64: "!!bad!!", mime: "audio/wav", format: "WAV", size: 12 }],
-    })).not.toThrow();
+    expect(() => vmBadB64.emitState(makeSnap("rev-5", "sfx/bad-b64.wav", [readySide("head", "sfx/bad-b64.wav", "bad", "audio/wav", "WAV", 12)]))).not.toThrow();
     expect(findAll(vmBadB64.stageEl, (n) => n.className.includes("state-title"))[0].textContent).toBe("This audio format could not be decoded or played.");
   });
 });

@@ -1,32 +1,24 @@
 import { DEFAULT_IMAGE_VIEWER_STRINGS, type IChangeTypeStrings } from "./imageViewer";
 import type { FileChangeType } from "./types";
 
-const AUDIO_TYPES = new Map<string, string>([
-  ["ogg", "audio/ogg"],
-  ["oga", "audio/ogg"],
-  ["wav", "audio/wav"],
-  ["mp3", "audio/mpeg"],
-  ["flac", "audio/flac"],
-  ["m4a", "audio/mp4"],
-  ["aac", "audio/aac"],
-  ["opus", "audio/opus"],
-]);
-
+const AUDIO_SPECS: ReadonlyArray<readonly [ext: string, mime: string, label: string, aliases?: readonly string[]]> = [
+  ["ogg", "audio/ogg", "OGG"],
+  ["oga", "audio/ogg", "OGG"],
+  ["wav", "audio/wav", "WAV", ["audio/x-wav", "audio/wave"]],
+  ["mp3", "audio/mpeg", "MP3", ["audio/mp3"]],
+  ["flac", "audio/flac", "FLAC", ["audio/x-flac"]],
+  ["m4a", "audio/mp4", "M4A", ["audio/x-m4a"]],
+  ["aac", "audio/aac", "AAC"],
+  ["opus", "audio/opus", "OPUS"],
+];
+const AUDIO_TYPES = new Map(AUDIO_SPECS.map(([ext, mime]) => [ext, mime]));
 const AUDIO_MIME_ALIASES = new Map<string, string>([
-  ...[...AUDIO_TYPES.values()].map((mime): [string, string] => [mime, mime]),
-  ["audio/x-wav", "audio/wav"],
-  ["audio/wave", "audio/wav"],
-  ["audio/mp3", "audio/mpeg"],
-  ["audio/x-flac", "audio/flac"],
-  ["audio/x-m4a", "audio/mp4"],
   ["audio/webm", "audio/webm"],
+  ...AUDIO_SPECS.flatMap(([, mime, , aliases = []]): Array<[string, string]> => [[mime, mime], ...aliases.map((a): [string, string] => [a, mime])]),
 ]);
-
 const AUDIO_FORMAT_LABELS = new Map<string, string>([
-  ...[...AUDIO_TYPES.entries()]
-    .filter(([ext]) => ext !== "oga")
-    .map(([ext, mime]): [string, string] => [mime, ext.toUpperCase()]),
   ["audio/webm", "WEBM"],
+  ...AUDIO_SPECS.map(([, mime, label]): [string, string] => [mime, label]),
 ]);
 
 const LFS_HEADER_PREFIX = "version https://git-lfs.github.com/spec/v1\n";

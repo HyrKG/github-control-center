@@ -43,9 +43,7 @@ interface IPanelEntry<TSide extends IMediaPreviewSideBase> {
   snapshot: IMediaPreviewSnapshot<TSide>;
 }
 
-function cloneSnapshot<TSide extends IMediaPreviewSideBase>(
-  snapshot: IMediaPreviewSnapshot<TSide>,
-): IMediaPreviewSnapshot<TSide> {
+function cloneSnapshot<TSide extends IMediaPreviewSideBase>(snapshot: IMediaPreviewSnapshot<TSide>): IMediaPreviewSnapshot<TSide> {
   return { ...snapshot, sides: snapshot.sides.map((side) => ({ ...side })) };
 }
 
@@ -62,24 +60,15 @@ export abstract class PrMediaPreviewBase<
     protected readonly getLanguage: string | (() => string) = viewerLanguage,
   ) {}
 
-  protected abstract renderHtml(
-    snapshot: IMediaPreviewSnapshot<TSide>,
-    nonce: string,
-    strings: TStrings,
-    language: string,
-  ): string;
-
+  protected abstract renderHtml(snapshot: IMediaPreviewSnapshot<TSide>, nonce: string, strings: TStrings, language: string): string;
   protected abstract loadSide(side: IMediaSide, strings: TStrings): Promise<Partial<TSide>>;
-
   protected beforeRender?(): void;
   protected onWebviewReady?(panel: vscode.WebviewPanel): void;
   protected onWebviewMessage?(message: unknown, panel: vscode.WebviewPanel): void;
 
   async open({ key, title, changeType, left, right }: IMediaChange): Promise<void> {
     const existing = this.panels.get(key);
-    if (existing) {
-      existing.panel.reveal();
-    }
+    existing?.panel.reveal();
     const revision = JSON.stringify([changeType, left, right]);
     if (existing?.revision === revision && !existing.snapshot.sides.some((side) => side.status === "error")) {
       return;
@@ -87,19 +76,11 @@ export abstract class PrMediaPreviewBase<
 
     const strings = typeof this.getStrings === "function" ? this.getStrings() : this.getStrings;
     const language = typeof this.getLanguage === "function" ? this.getLanguage() : this.getLanguage;
-    const panel =
-      existing?.panel ??
-      vscode.window.createWebviewPanel(this.viewType, title, vscode.ViewColumn.Active, {
-        enableScripts: true,
-        localResourceRoots: [],
-      });
+    const panel = existing?.panel ?? vscode.window.createWebviewPanel(this.viewType, title, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
     panel.title = title;
 
-    const activeSides = [
-      { side: "base" as const, label: strings.base, source: left },
-      { side: "head" as const, label: strings.head, source: right },
-    ].filter(({ source }) => !source.isEmpty);
-
+    const activeSides = [{ side: "base" as const, label: strings.base, source: left }, { side: "head" as const, label: strings.head, source: right }]
+      .filter(({ source }) => !source.isEmpty);
     const isRenamed = changeType === "RENAMED" && !left.isEmpty && !right.isEmpty && left.path !== right.path;
     const displayPath = isRenamed ? `${left.path} → ${right.path}` : (!right.isEmpty ? right.path : left.path);
     const snapshot: IMediaPreviewSnapshot<TSide> = {
@@ -107,28 +88,20 @@ export abstract class PrMediaPreviewBase<
       changeType,
       displayPath,
       isRenamed,
-      sides: activeSides.map(
-        ({ side, label, source }) =>
-          ({
-            side,
-            label,
-            path: source.path,
-            url: gitHubFileUrl({ repo: source.repo, ref: source.sha, path: source.path }),
-            status: "loading",
-            message: strings.loading,
-          }) as TSide,
-      ),
+      sides: activeSides.map(({ side, label, source }) => ({
+        side, label, path: source.path, status: "loading", message: strings.loading,
+        url: gitHubFileUrl({ repo: source.repo, ref: source.sha, path: source.path }),
+      }) as TSide),
     };
 
     const request: IPanelEntry<TSide> = { panel, revision, snapshot };
     this.panels.set(key, request);
-
     if (!existing) {
       panel.webview.onDidReceiveMessage((message: unknown) => {
         const payload = message as { command?: string } | null;
         if (payload?.command === "ready") {
           const current = this.panels.get(key);
-          if (current && current.panel === panel) {
+          if (current?.panel === panel) {
             void panel.webview.postMessage({ command: "state", snapshot: cloneSnapshot(current.snapshot) });
             this.onWebviewReady?.(panel);
           }
@@ -137,39 +110,25 @@ export abstract class PrMediaPreviewBase<
         this.onWebviewMessage?.(message, panel);
       });
       panel.onDidDispose(() => {
-        if (this.panels.get(key)?.panel === panel) {
-          this.panels.delete(key);
-        }
+        if (this.panels.get(key)?.panel === panel) { this.panels.delete(key); }
       });
     }
 
     this.beforeRender?.();
     panel.webview.html = this.renderHtml(snapshot, randomUUID(), strings, language);
-
-    await Promise.all(
-      activeSides.map(async ({ source }, index) => {
-        const loaded = await this.loadSide(source, strings);
-        if (this.panels.get(key) !== request) {
-          return;
-        }
-        request.snapshot.sides[index] = {
-          ...request.snapshot.sides[index],
-          ...loaded,
-        };
-        void panel.webview.postMessage({ command: "state", snapshot: cloneSnapshot(request.snapshot) });
-      }),
-    );
+    await Promise.all(activeSides.map(async ({ source }, index) => {
+      const loaded = await this.loadSide(source, strings);
+      if (this.panels.get(key) !== request) { return; }
+      request.snapshot.sides[index] = { ...request.snapshot.sides[index], ...loaded };
+      void panel.webview.postMessage({ command: "state", snapshot: cloneSnapshot(request.snapshot) });
+    }));
   }
 
   clear(): void {
     const entries = [...this.panels.values()];
     this.panels.clear();
-    for (const { panel } of entries) {
-      panel.dispose();
-    }
+    for (const { panel } of entries) { panel.dispose(); }
   }
 
-  dispose(): void {
-    this.clear();
-  }
+  dispose(): void { this.clear(); }
 }
